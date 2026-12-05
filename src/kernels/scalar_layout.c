@@ -7,6 +7,85 @@
 #include <stdint.h>
 #include <string.h>
 
+static int topk_better(float a, int64_t ai, float b, int64_t bi, uint32_t largest) {
+    if (a == b) return ai < bi;
+    if (isnan(a)) return isnan(b) && ai < bi;
+    if (isnan(b)) return 1;
+    return largest != 0u ? a > b : a < b;
+}
+
+static void topk_push_down(float* values, int64_t* indices, size_t stride,
+                           uint32_t count, float value, int64_t index, uint32_t largest) {
+    uint32_t slot = 0u;
+    while (slot < count / 2u) {
+        uint32_t child = slot * 2u + 1u;
+        size_t offset = (size_t)child * stride;
+        if (child + 1u < count &&
+            topk_better(values[offset], indices[offset], values[offset + stride],
+                        indices[offset + stride], largest)) {
+            ++child;
+            offset += stride;
+        }
+        if (!topk_better(value, index, values[offset], indices[offset], largest)) break;
+        values[(size_t)slot * stride] = values[offset];
+        indices[(size_t)slot * stride] = indices[offset];
+        slot = child;
+    }
+    values[(size_t)slot * stride] = value;
+    indices[(size_t)slot * stride] = index;
+}
+
+lw_status lw_scalar_topk_f32(const float* input, float* values, int64_t* indices,
+                             uint64_t outer, uint32_t axis_length, uint64_t inner,
+                             uint32_t k, uint32_t largest) {
+    uint64_t block;
+    if (input == NULL || values == NULL || indices == NULL || outer == 0u || inner == 0u ||
+        k == 0u || k > axis_length || largest > 1u)
+        return LW_STATUS_INVALID_ARGUMENT;
+    if (outer > (SIZE_MAX / sizeof(float)) / axis_length / inner ||
+        outer > (SIZE_MAX / sizeof(int64_t)) / k / inner)
+        return LW_STATUS_OUT_OF_BOUNDS;
+    for (block = 0u; block < outer; ++block) {
+        uint64_t lane;
+        for (lane = 0u; lane < inner; ++lane) {
+            const float* source = input + (size_t)(block * axis_length * inner + lane);
+            size_t base = (size_t)(block * k * inner + lane);
+            float* best = values + base;
+            int64_t* idx = indices + base;
+            uint32_t i;
+            /* Keep the worst retained pair at the root of a size-k heap. */
+            for (i = 0u; i < k; ++i) {
+                uint32_t slot = i;
+                float value = source[(size_t)i * (size_t)inner];
+                while (slot != 0u) {
+                    uint32_t parent = (slot - 1u) / 2u;
+                    size_t offset = (size_t)parent * (size_t)inner;
+                    if (!topk_better(best[offset], idx[offset], value, i, largest)) break;
+                    best[(size_t)slot * (size_t)inner] = best[offset];
+                    idx[(size_t)slot * (size_t)inner] = idx[offset];
+                    slot = parent;
+                }
+                best[(size_t)slot * (size_t)inner] = value;
+                idx[(size_t)slot * (size_t)inner] = i;
+            }
+            for (; i < axis_length; ++i) {
+                float value = source[(size_t)i * (size_t)inner];
+                if (topk_better(value, i, best[0], idx[0], largest))
+                    topk_push_down(best, idx, (size_t)inner, k, value, i, largest);
+            }
+            for (i = k - 1u; i != 0u; --i) {
+                size_t offset = (size_t)i * (size_t)inner;
+                float value = best[offset];
+                int64_t index = idx[offset];
+                best[offset] = best[0];
+                idx[offset] = idx[0];
+                topk_push_down(best, idx, (size_t)inner, i, value, index, largest);
+            }
+        }
+    }
+    return LW_STATUS_OK;
+}
+
 static int normalize_axis(int32_t axis, uint32_t rank, uint32_t* normalized) {
     int64_t value = axis;
     if (value < 0) {
@@ -501,6 +580,121 @@ lw_status lw_scalar_slice_f32(const float* input, float* output, uint32_t rank,
                             input_strides[current_axis];
         }
         output[(size_t)output_index] = input[(size_t)input_offset];
+    }
+    return LW_STATUS_OK;
+}
+
+/* Plane coordinates beyond the source contribute zero to bilinear sampling. */
+static float grid_sample_pixel(const float* plane, int32_t width, int32_t height,
+                               int32_t x, int32_t y) {
+    if (x < 0 || x >= width || y < 0 || y >= height) return 0.0f;
+    return plane[(size_t)y * (uint32_t)width + (uint32_t)x];
+}
+
+void lw_scalar_grid_sample_zeros_f32(const float* input, const float* grid, float* output,
+                                     const int32_t* input_dims, const int32_t* output_dims,
+                                     uint32_t align_corners) {
+    int32_t width = input_dims[3];
+    int32_t height = input_dims[2];
+    size_t input_plane = (size_t)width * (uint32_t)height;
+    size_t output_plane = (size_t)output_dims[2] * (uint32_t)output_dims[3];
+    int32_t n;
+    for (n = 0; n < input_dims[0]; ++n) {
+        size_t i;
+        for (i = 0u; i < output_plane; ++i) {
+            double x = ((double)grid[2u * i] + 1.0) * (width - (int32_t)align_corners) * 0.5;
+            double y = ((double)grid[2u * i + 1u] + 1.0) * (height - (int32_t)align_corners) * 0.5;
+            int32_t c;
+            if (align_corners == 0u) {
+                x -= 0.5;
+                y -= 0.5;
+            }
+            if (!isfinite(x) || !isfinite(y) || x <= -1.0 || x >= width ||
+                y <= -1.0 || y >= height) {
+                for (c = 0; c < input_dims[1]; ++c)
+                    output[(size_t)c * output_plane + i] = 0.0f;
+            } else {
+                int32_t x0 = (int32_t)floor(x);
+                int32_t y0 = (int32_t)floor(y);
+                float fx = (float)(x - x0);
+                float fy = (float)(y - y0);
+                for (c = 0; c < input_dims[1]; ++c) {
+                    const float* plane = input + (size_t)c * input_plane;
+                    float a = grid_sample_pixel(plane, width, height, x0, y0);
+                    float b = grid_sample_pixel(plane, width, height, x0 + 1, y0);
+                    float d = grid_sample_pixel(plane, width, height, x0, y0 + 1);
+                    float e = grid_sample_pixel(plane, width, height, x0 + 1, y0 + 1);
+                    output[(size_t)c * output_plane + i] =
+                        (a * (1.0f - fx) + b * fx) * (1.0f - fy) +
+                        (d * (1.0f - fx) + e * fx) * fy;
+                }
+            }
+        }
+        input += input_plane * (uint32_t)input_dims[1];
+        output += output_plane * (uint32_t)input_dims[1];
+        grid += output_plane * 2u;
+    }
+}
+
+void lw_scalar_resize_align_corners_f32(const float* input, float* output,
+                                        const int32_t* source, const int32_t* target,
+                                        uint32_t half_pixel) {
+    const size_t planes = (size_t)source[0] * (uint32_t)source[1];
+    const double sx = half_pixel ? (double)source[3] / target[3]
+        : target[3] > 1 ? (double)(source[3] - 1) / (target[3] - 1) : 0.0;
+    const double sy = half_pixel ? (double)source[2] / target[2]
+        : target[2] > 1 ? (double)(source[2] - 1) / (target[2] - 1) : 0.0;
+    size_t p;
+    for (p = 0u; p < planes; ++p) {
+        int32_t y;
+        for (y = 0; y < target[2]; ++y) {
+            double py = half_pixel ? fmin(source[2] - 1.0, fmax(0.0, (y + 0.5) * sy - 0.5))
+                : y == target[2] - 1 && y != 0 ? source[2] - 1 : y * sy;
+            int32_t y0 = (int32_t)py;
+            int32_t y1 = y0 + (y0 < source[2] - 1);
+            float fy = (float)(py - y0);
+            const float* top = input + (size_t)y0 * source[3];
+            const float* bottom = input + (size_t)y1 * source[3];
+            int32_t x;
+            for (x = 0; x < target[3]; ++x) {
+                double px = half_pixel ? fmin(source[3] - 1.0, fmax(0.0, (x + 0.5) * sx - 0.5))
+                    : x == target[3] - 1 && x != 0 ? source[3] - 1 : x * sx;
+                int32_t x0 = (int32_t)px;
+                int32_t x1 = x0 + (x0 < source[3] - 1);
+                float fx = (float)(px - x0);
+                float a = top[x0] * (1.0f - fx) + top[x1] * fx;
+                float b = bottom[x0] * (1.0f - fx) + bottom[x1] * fx;
+                *output++ = a * (1.0f - fy) + b * fy;
+            }
+        }
+        input += (size_t)source[2] * source[3];
+    }
+}
+
+lw_status lw_scalar_pad_reflect_f32(const float* input, float* output, uint32_t rank,
+                                    const int32_t* source, const int32_t* target,
+                                    const int32_t* padding) {
+    uint64_t output_count;
+    uint64_t i;
+    lw_status status = tensor_element_count(rank, target, &output_count);
+    if (status != LW_STATUS_OK) return status;
+    for (i = 0u; i < output_count; ++i) {
+        uint64_t remaining = i;
+        size_t index = 0u;
+        size_t stride = 1u;
+        uint32_t axis = rank;
+        while (axis != 0u) {
+            int64_t coordinate;
+            --axis;
+            coordinate = (int64_t)(remaining % (uint32_t)target[axis]) - padding[axis];
+            remaining /= (uint32_t)target[axis];
+            if (coordinate < 0) coordinate = -coordinate;
+            else if (coordinate >= source[axis])
+                coordinate = 2 * ((int64_t)source[axis] - 1) - coordinate;
+            index += (size_t)coordinate * stride;
+            stride *= (uint32_t)source[axis];
+        }
+        output[(size_t)i] = input[index];
     }
     return LW_STATUS_OK;
 }

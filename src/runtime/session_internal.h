@@ -120,6 +120,7 @@ struct lw_session {
     lw_cpu_capabilities cpu;
     lw_runtime_tensor* tensors;
     uint8_t* workspace;
+    const float* const* bound_graph_inputs;
     size_t workspace_bytes;
     lw_prepared_constant* prepared_constants;
     uint8_t* packed_weights;

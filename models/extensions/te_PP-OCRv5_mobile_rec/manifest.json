@@ -1,0 +1,112 @@
+{
+  "tools": {
+    "onnx": "1.22.0",
+    "onnxruntime": "1.21.0",
+    "numpy": "2.4.3",
+    "pyyaml": "6.0.2"
+  },
+  "source": {
+    "repository": "https://huggingface.co/PaddlePaddle/te_PP-OCRv5_mobile_rec_onnx",
+    "revision": "f1197c83430241c58c64b0952b3a80366d04eeba",
+    "files": {
+      "inference.onnx": {
+        "sha256": "8238bfc46d4cffe720ed6706e3842802467343497428693ff2bfb4e6b3caa36b",
+        "bytes": 7898759
+      },
+      "inference.yml": {
+        "sha256": "acebbe53f1831bf28ddfed75aedf58225d7aa5d09100c1d5a9140a2a53b137ce",
+        "bytes": 4795
+      }
+    },
+    "processing": "none: inference.onnx is the official export, byte for byte"
+  },
+  "model": {
+    "name": "te_PP-OCRv5_mobile_rec",
+    "kind": "rec",
+    "ir_version": 3,
+    "opset": {
+      "ai.onnx": 7
+    },
+    "nodes": 1019,
+    "inputs": [
+      {
+        "name": "x",
+        "shape": [
+          "DynamicDimension.0",
+          3,
+          48,
+          "DynamicDimension.1"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          "DynamicDimension.2",
+          "DynamicDimension.3",
+          542
+        ]
+      }
+    ],
+    "operators": {
+      "Constant": 330,
+      "Identity": 245,
+      "Add": 114,
+      "Mul": 100,
+      "Reshape": 52,
+      "Conv": 38,
+      "HardSigmoid": 30,
+      "Slice": 13,
+      "MatMul": 13,
+      "ReduceMean": 10,
+      "Squeeze": 9,
+      "Transpose": 9,
+      "Sigmoid": 7,
+      "Shape": 7,
+      "BatchNormalization": 6,
+      "Unsqueeze": 5,
+      "Sub": 5,
+      "Pow": 5,
+      "Sqrt": 5,
+      "Div": 5,
+      "Concat": 3,
+      "Softmax": 3,
+      "GlobalAveragePool": 2,
+      "Relu": 2,
+      "AveragePool": 1
+    }
+  },
+  "labels": null,
+  "dictionary": {
+    "file": "dict.txt",
+    "entries": 540,
+    "sha256": "42f83f5d3fdb50778e4fa5b66c58d99a59ab7792151c5e74f34b8ffd7b61c9d6"
+  },
+  "onnxruntime_smoke": {
+    "graph_optimization": "disabled",
+    "seed": 137,
+    "inputs": {
+      "x": [
+        1,
+        3,
+        48,
+        320
+      ]
+    },
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          1,
+          40,
+          542
+        ],
+        "dtype": "float32",
+        "min": 1.4830695782563907e-08,
+        "max": 0.9370022416114807,
+        "mean": 0.0018450188217684627
+      }
+    ]
+  }
+}

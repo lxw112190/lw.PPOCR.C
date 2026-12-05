@@ -1,0 +1,112 @@
+{
+  "tools": {
+    "onnx": "1.22.0",
+    "onnxruntime": "1.21.0",
+    "numpy": "2.4.3",
+    "pyyaml": "6.0.2"
+  },
+  "source": {
+    "repository": "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx",
+    "revision": "5c6f574b8e2230adf4287b33e736d71b9fabd28e",
+    "files": {
+      "inference.onnx": {
+        "sha256": "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08",
+        "bytes": 13418787
+      },
+      "inference.yml": {
+        "sha256": "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998",
+        "bytes": 96039
+      }
+    },
+    "processing": "none: inference.onnx is the official export, byte for byte"
+  },
+  "model": {
+    "name": "korean_PP-OCRv5_mobile_rec",
+    "kind": "rec",
+    "ir_version": 3,
+    "opset": {
+      "ai.onnx": 7
+    },
+    "nodes": 1019,
+    "inputs": [
+      {
+        "name": "x",
+        "shape": [
+          "DynamicDimension.0",
+          3,
+          48,
+          "DynamicDimension.1"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          "DynamicDimension.2",
+          "DynamicDimension.3",
+          11947
+        ]
+      }
+    ],
+    "operators": {
+      "Constant": 330,
+      "Identity": 245,
+      "Add": 114,
+      "Mul": 100,
+      "Reshape": 52,
+      "Conv": 38,
+      "HardSigmoid": 30,
+      "Slice": 13,
+      "MatMul": 13,
+      "ReduceMean": 10,
+      "Squeeze": 9,
+      "Transpose": 9,
+      "Sigmoid": 7,
+      "Shape": 7,
+      "BatchNormalization": 6,
+      "Unsqueeze": 5,
+      "Sub": 5,
+      "Pow": 5,
+      "Sqrt": 5,
+      "Div": 5,
+      "Concat": 3,
+      "Softmax": 3,
+      "GlobalAveragePool": 2,
+      "Relu": 2,
+      "AveragePool": 1
+    }
+  },
+  "labels": null,
+  "dictionary": {
+    "file": "dict.txt",
+    "entries": 11945,
+    "sha256": "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7"
+  },
+  "onnxruntime_smoke": {
+    "graph_optimization": "disabled",
+    "seed": 137,
+    "inputs": {
+      "x": [
+        1,
+        3,
+        48,
+        320
+      ]
+    },
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          1,
+          40,
+          11947
+        ],
+        "dtype": "float32",
+        "min": 1.171795906834694e-11,
+        "max": 0.7869435548782349,
+        "mean": 8.37023981148377e-05
+      }
+    ]
+  }
+}

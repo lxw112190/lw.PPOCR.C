@@ -3,9 +3,11 @@
 /* Minimal DET example that prints source-image quadrilateral coordinates. */
 #include "ppm_image.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #if defined(_WIN32)
 #  include <shellapi.h>
@@ -17,6 +19,301 @@ static int allocation_fits(uint64_t count, size_t element_size) {
     return element_size != 0u && count <= (uint64_t)(SIZE_MAX / element_size);
 }
 
+static void print_polygon(void* context, const lw_polygon_point* points,
+                          uint32_t point_count, float score) {
+    uint32_t* index = (uint32_t*)context;
+    uint32_t i;
+    printf("%u score=%.6f [", (*index)++, score);
+    for (i = 0u; i < point_count; ++i)
+        printf("%s(%.1f,%.1f)", i == 0u ? "" : ",", points[i].x, points[i].y);
+    puts("]");
+}
+
+static uint32_t filter_layout_overlap(const float* regions, const int32_t* masks,
+                                      int32_t* sorted, uint32_t count) {
+    const uint32_t visual = (1u << 3) | (1u << 14) | (1u << 20) | (1u << 21);
+    uint8_t dropped[300] = {0};
+    uint32_t i, j, kept = 0u;
+    for (i = 0u; i < count; ++i) {
+        const float* a = regions + sorted[i] * 7;
+        uint32_t cls_a = (uint32_t)a[0];
+        double area_a = (double)(a[4] - a[2]) * (a[5] - a[3]);
+        for (j = i + 1u; j < count && !dropped[i]; ++j) {
+            const float* b = regions + sorted[j] * 7;
+            uint32_t cls_b = (uint32_t)b[0];
+            double area_b = (double)(b[4] - b[2]) * (b[5] - b[3]);
+            double w = fmax(0.0, fmin(a[4], b[4]) - fmax(a[2], b[2]));
+            double h = fmax(0.0, fmin(a[5], b[5]) - fmax(a[3], b[3]));
+            double cover = w * h / fmin(area_a, area_b);
+            unsigned visual_a = (visual >> cls_a) & 1u, visual_b = (visual >> cls_b) & 1u;
+            if (dropped[j]) continue;
+            if (cover > 0.5 && (cls_a == 15u || cls_b == 15u)) {
+                dropped[i] = (uint8_t)(cls_a == 15u);
+                dropped[j] = (uint8_t)(cls_b == 15u);
+            } else if (cover > 0.7) {
+                const int32_t* ma = masks + sorted[i] * 40000;
+                const int32_t* mb = masks + sorted[j] * 40000;
+                uint32_t k, area_ma = 0u, area_mb = 0u, shared = 0u, smaller;
+                if (cls_a != cls_b && (visual_a || visual_b) &&
+                    ((cls_a != 21u && cls_b != 21u) || (visual_a && visual_b))) continue;
+                for (k = 0u; k < 40000u; ++k) {
+                    area_ma += ma[k] != 0;
+                    area_mb += mb[k] != 0;
+                    shared += ma[k] != 0 && mb[k] != 0;
+                }
+                smaller = area_ma < area_mb ? area_ma : area_mb;
+                if (smaller != 0u && shared * 10u < smaller * 7u) continue;
+                dropped[area_a >= area_b ? j : i] = 1u;
+            }
+        }
+    }
+    for (i = 0u; i < count; ++i)
+        if (!dropped[i]) sorted[kept++] = sorted[i];
+    return kept;
+}
+
+static lw_status print_layout_polygon(const int32_t* mask, const lw_example_ppm_image* image,
+                                      const float box[4]) {
+    uint32_t count, i;
+    lw_polygon_point* points;
+    lw_status status = lw_document_layout_mask_polygon(
+        mask, 40000u, image->width, image->height, box, NULL, 0u, &count);
+    if (status != LW_STATUS_OK) return status;
+    points = (lw_polygon_point*)malloc((size_t)count * sizeof(*points));
+    if (points == NULL) return LW_STATUS_OUT_OF_MEMORY;
+    status = lw_document_layout_mask_polygon(
+        mask, 40000u, image->width, image->height, box, points, count, &count);
+    if (status == LW_STATUS_OK) {
+        printf(" polygon=[");
+        for (i = 0u; i < count; ++i)
+            printf("%s(%.2f,%.2f)", i == 0u ? "" : ",", points[i].x, points[i].y);
+        printf("]");
+    }
+    free(points);
+    return status;
+}
+
+static int print_layout(const char* model, const lw_example_ppm_image* image, int polygons) {
+    lw_document_layout* layout = NULL;
+    float regions[300u * 7u];
+    int32_t* masks = NULL;
+    int32_t count = 0, i;
+    uint32_t displayed = 0u, reading_order = 0u;
+    int32_t sorted[300];
+    lw_error error;
+    lw_status status;
+    lw_error_init(&error);
+    status = lw_document_layout_create(model, &layout, &error);
+    if (status != LW_STATUS_OK) goto failed;
+    masks = (int32_t*)malloc(300u * 200u * 200u * sizeof(*masks));
+    if (masks == NULL) {
+        fprintf(stderr, "unable to allocate layout masks\n");
+        goto cleanup;
+    }
+    status = lw_document_layout_run_bgr_u8(layout, image->pixels, image->byte_count,
+        image->width, image->height, image->width * 3u,
+        regions, 300u * 7u, &count, masks, 300u * 200u * 200u, &error);
+    if (status != LW_STATUS_OK) goto failed;
+    if (count < 0 || count > 300) {
+        fprintf(stderr, "invalid layout region count\n");
+        goto cleanup;
+    }
+    for (i = 0; i < count; ++i) {
+        const float* row = regions + i * 7;
+        uint32_t slot = displayed;
+        if (!(row[1] > 0.5f && row[0] >= 0.0f && row[0] < 25.0f && isfinite(row[2]) && isfinite(row[3]) &&
+              isfinite(row[4]) && isfinite(row[5]))) continue;
+        while (slot > 0u && regions[sorted[slot - 1u] * 7 + 6] > row[6]) {
+            sorted[slot] = sorted[slot - 1u];
+            --slot;
+        }
+        sorted[slot] = i;
+        ++displayed;
+    }
+    {
+        uint32_t kept = 0u;
+        double limit = (image->width > image->height ? 0.82 : 0.93) *
+                       (double)image->width * image->height;
+        uint8_t large[300] = {0};
+        uint32_t large_count = 0u;
+        for (i = 0; i < (int32_t)displayed; ++i) {
+            float* row = regions + sorted[i] * 7;
+            row[2] = (float)fmax(0.0, nearbyint(row[2]));
+            row[3] = (float)fmax(0.0, nearbyint(row[3]));
+            row[4] = (float)fmin(image->width, nearbyint(row[4]));
+            row[5] = (float)fmin(image->height, nearbyint(row[5]));
+            large[i] = row[0] == 14.0f && (double)(row[4] - row[2]) * (row[5] - row[3]) > limit;
+            large_count += large[i];
+        }
+        for (i = 0; i < (int32_t)displayed; ++i) {
+            const float* row = regions + sorted[i] * 7;
+            if (displayed > 1u && large_count < displayed && large[i]) continue;
+            if (row[0] != 18.0f && row[4] - row[2] >= 6.0f && row[5] - row[3] >= 6.0f)
+                sorted[kept++] = sorted[i];
+        }
+        displayed = kept;
+    }
+    displayed = filter_layout_overlap(regions, masks, sorted, displayed);
+    for (i = 0; i < (int32_t)displayed; ++i) {
+        /* DocLayoutV3 classes outside the page's main reading flow. */
+        const uint32_t excluded = (1u << 2) | (1u << 3) | (1u << 7) | (1u << 8) |
+            (1u << 9) | (1u << 10) | (1u << 12) | (1u << 13) | (1u << 14) |
+            (1u << 21) | (1u << 24);
+        const float* row = regions + sorted[i] * 7;
+        uint32_t cls = (uint32_t)row[0];
+        printf("class=%u score=%.6f order=", cls, row[1]);
+        if ((excluded & (1u << cls)) == 0u) printf("%u", ++reading_order);
+        else printf("-");
+        printf(" box=[%.0f,%.0f,%.0f,%.0f]", row[2], row[3], row[4], row[5]);
+        if (polygons) {
+            status = print_layout_polygon(masks + sorted[i] * 40000, image, row + 2);
+            if (status != LW_STATUS_OK) {
+                fputc('\n', stdout);
+                fprintf(stderr, "layout polygon failed: %s\n", lw_status_string(status));
+                goto cleanup;
+            }
+        }
+        fputc('\n', stdout);
+    }
+    printf("regions=%u candidates=%d image=%ux%u\n", displayed, count,
+           image->width, image->height);
+    free(masks);
+    lw_document_layout_free(layout);
+    return 0;
+
+failed:
+    fprintf(stderr, "layout failed: %s: %s\n", lw_status_string(status), error.message);
+cleanup:
+    free(masks);
+    lw_document_layout_free(layout);
+    return 1;
+}
+
+typedef struct seal_recognition_context {
+    const lw_example_ppm_image* image;
+    lw_recognizer* recognizer;
+    char* text;
+    uint64_t text_capacity;
+    uint8_t* crop;
+    uint64_t crop_capacity;
+    uint32_t lines;
+    lw_status status;
+    lw_error error;
+} seal_recognition_context;
+
+static void recognize_seal_polygon(void* opaque, const lw_polygon_point* points,
+                                    uint32_t point_count, float score) {
+    seal_recognition_context* context = (seal_recognition_context*)opaque;
+    const lw_example_ppm_image* image = context->image;
+    uint32_t width, height, stride = image->width * 3u;
+    uint64_t bytes;
+    lw_recognition_result result;
+    if (context->status != LW_STATUS_OK) return;
+    context->status = lw_seal_rectify_bgr_u8(image->pixels, image->byte_count,
+        image->width, image->height, stride, points, point_count, NULL, 0u,
+        &width, &height, &bytes);
+    if (context->status != LW_STATUS_OK) return;
+    if (width > UINT32_MAX / 3u || bytes > SIZE_MAX) {
+        context->status = LW_STATUS_OUT_OF_BOUNDS;
+        return;
+    }
+    if (bytes > context->crop_capacity) {
+        uint8_t* resized = (uint8_t*)realloc(context->crop, (size_t)bytes);
+        if (resized == NULL) {
+            context->status = LW_STATUS_OUT_OF_MEMORY;
+            return;
+        }
+        context->crop = resized;
+        context->crop_capacity = bytes;
+    }
+    context->status = lw_seal_rectify_bgr_u8(image->pixels, image->byte_count,
+        image->width, image->height, stride, points, point_count, context->crop,
+        context->crop_capacity, &width, &height, &bytes);
+    if (context->status != LW_STATUS_OK) return;
+    lw_recognition_result_init(&result);
+    context->status = lw_recognizer_recognize_bgr_u8(context->recognizer, context->crop,
+        bytes, width, height, width * 3u, context->text, context->text_capacity,
+        &result, &context->error);
+    if (context->status == LW_STATUS_OK && result.score < 0.95f) {
+        uint32_t rw, rh;
+        uint64_t needed;
+        lw_status retry = lw_seal_rectify_rectangle_bgr_u8(image->pixels, image->byte_count,
+            image->width, image->height, stride, points, point_count, NULL, 0u, &rw, &rh, &needed);
+        if (retry == LW_STATUS_OK && rw <= UINT32_MAX / 3u && needed <= SIZE_MAX &&
+            (rw != width || rh != height)) {
+            uint8_t* alternative = (uint8_t*)malloc((size_t)needed);
+            char* text = (char*)malloc((size_t)context->text_capacity);
+            lw_recognition_result fallback;
+            lw_error error;
+            lw_error_init(&error);
+            lw_recognition_result_init(&fallback);
+            if (alternative != NULL && text != NULL &&
+                lw_seal_rectify_rectangle_bgr_u8(image->pixels, image->byte_count,
+                    image->width, image->height, stride, points, point_count, alternative,
+                    needed, &rw, &rh, &needed) == LW_STATUS_OK &&
+                lw_recognizer_recognize_bgr_u8(context->recognizer, alternative, needed,
+                    rw, rh, rw * 3u, text, context->text_capacity, &fallback, &error) == LW_STATUS_OK &&
+                fallback.score > result.score) {
+                memcpy(context->text, text, strlen(text) + 1u);
+                result = fallback;
+                width = rw;
+                height = rh;
+            }
+            free(text);
+            free(alternative);
+        }
+    }
+    if (context->status == LW_STATUS_OK)
+        printf("%u text=%s rec=%.6f det=%.6f crop=%ux%u\n", context->lines++,
+               context->text, result.score, score, width, height);
+}
+
+static int recognize_seal(lw_detector* detector, const lw_example_ppm_image* image,
+                          const char* model, const char* dictionary) {
+    seal_recognition_context context = {0};
+    lw_recognizer_info info;
+    lw_detection_result result;
+    lw_error detection_error;
+    lw_status status;
+    context.image = image;
+    lw_error_init(&context.error);
+    context.status = lw_recognizer_create(model, dictionary, NULL, &context.recognizer, &context.error);
+    if (context.status != LW_STATUS_OK) goto cleanup;
+    lw_recognizer_info_init(&info);
+    context.status = lw_recognizer_get_info(context.recognizer, &info);
+    if (context.status != LW_STATUS_OK) goto cleanup;
+    if (info.max_text_capacity == 0u || info.max_text_capacity > SIZE_MAX) {
+        context.status = LW_STATUS_OUT_OF_BOUNDS;
+        goto cleanup;
+    }
+    context.text_capacity = info.max_text_capacity;
+    context.text = (char*)malloc((size_t)context.text_capacity);
+    if (context.text == NULL) {
+        context.status = LW_STATUS_OUT_OF_MEMORY;
+        goto cleanup;
+    }
+    lw_detection_result_init(&result);
+    lw_error_init(&detection_error);
+    status = lw_seal_detector_detect_bgr_u8(detector, image->pixels, image->byte_count,
+        image->width, image->height, image->width * 3u, recognize_seal_polygon,
+        &context, &result, &detection_error);
+    if (status != LW_STATUS_OK && context.status == LW_STATUS_OK) {
+        context.status = status;
+        context.error = detection_error;
+    }
+    if (context.status == LW_STATUS_OK)
+        printf("lines=%u polygons=%u image=%ux%u\n", context.lines, result.box_count,
+               image->width, image->height);
+cleanup:
+    if (context.status != LW_STATUS_OK)
+        fprintf(stderr, "seal recognition failed: %s: %s\n",
+                lw_status_string(context.status), context.error.message);
+    free(context.crop);
+    free(context.text);
+    lw_recognizer_free(context.recognizer);
+    return context.status == LW_STATUS_OK ? 0 : 1;
+}
+
 static int demo_main(int argc, char** argv) {
     lw_detector* detector = NULL;
     lw_detector_info info;
@@ -25,11 +322,15 @@ static int demo_main(int argc, char** argv) {
     lw_error error;
     lw_example_ppm_image image;
     lw_status status;
+    int seal_rec = argc == 6 && strcmp(argv[3], "--seal-rec") == 0;
+    int seal = seal_rec || (argc == 4 && strcmp(argv[3], "--seal") == 0);
+    int layout_polygons = argc == 4 && strcmp(argv[3], "--layout-polygons") == 0;
+    int layout = layout_polygons || (argc == 4 && strcmp(argv[3], "--layout") == 0);
     uint32_t index;
     int return_code = 1;
     memset(&image, 0, sizeof(image));
-    if (argc != 3) {
-        fprintf(stderr, "usage: lw-detect-ppm <det.lwm> <image.ppm>\n");
+    if (argc != 3 && !seal && !layout) {
+        fprintf(stderr, "usage: lw-detect-ppm <det-model> <image.ppm> [--seal|--layout|--layout-polygons|--seal-rec <rec-model> <dict>]\n");
         return 2;
     }
     if (!lw_example_ppm_image_load_bgr(argv[2], &image) || image.width > UINT32_MAX / 3u) {
@@ -37,9 +338,32 @@ static int demo_main(int argc, char** argv) {
         goto cleanup;
     }
     lw_error_init(&error);
-    status = lw_detector_create(argv[1], NULL, &detector, &error);
+    if (layout) {
+        return_code = print_layout(argv[1], &image, layout_polygons);
+        goto cleanup;
+    }
+    status = seal ? lw_seal_detector_create(argv[1], &detector, &error)
+                  : lw_detector_create(argv[1], NULL, &detector, &error);
     if (status != LW_STATUS_OK) {
         fprintf(stderr, "create failed: %s: %s\n", lw_status_string(status), error.message);
+        goto cleanup;
+    }
+    if (seal_rec) {
+        return_code = recognize_seal(detector, &image, argv[4], argv[5]);
+        goto cleanup;
+    }
+    if (seal) {
+        index = 0u;
+        lw_detection_result_init(&detection);
+        status = lw_seal_detector_detect_bgr_u8(detector, image.pixels, image.byte_count,
+            image.width, image.height, image.width * 3u, print_polygon, &index, &detection, &error);
+        if (status != LW_STATUS_OK) {
+            fprintf(stderr, "detection failed: %s: %s\n", lw_status_string(status), error.message);
+            goto cleanup;
+        }
+        printf("polygons=%u image=%ux%u resized=%ux%u\n", detection.box_count,
+               image.width, image.height, detection.resized_width, detection.resized_height);
+        return_code = 0;
         goto cleanup;
     }
     lw_detector_info_init(&info);

@@ -21,6 +21,7 @@ struct lw_rec_dictionary {
     uint8_t* bytes;
     uint32_t byte_count;
     uint32_t entry_count;
+    int has_rtl;
     uint32_t* offsets;
     uint32_t* lengths;
 };
@@ -97,6 +98,162 @@ static int utf8_valid(const uint8_t* bytes, uint32_t count) {
         }
     }
     return 1;
+}
+
+/* Visual-to-logical reordering for OCR lines. Based on the implicit-level
+ * algorithm in SimdPaddleOCR PaddleOcrBidi.cs (c24efb0, Apache-2.0).
+ * Explicit embeddings, isolates and glyph mirroring are outside this step. */
+enum bidi_type { B_L, B_R, B_AL, B_EN, B_AN, B_ES, B_ET, B_CS, B_NSM, B_WS, B_ON };
+
+typedef struct bidi_char {
+    uint8_t bytes[4];
+    uint8_t length;
+    uint8_t type;
+    uint8_t level;
+} bidi_char;
+
+static uint32_t read_codepoint(const uint8_t* input, uint8_t* length) {
+    uint32_t cp = input[0];
+    uint8_t i;
+    *length = cp < 0x80u ? 1u : cp < 0xe0u ? 2u : cp < 0xf0u ? 3u : 4u;
+    if (*length > 1u) {
+        cp &= 0x7fu >> *length;
+        for (i = 1u; i < *length; ++i) cp = (cp << 6) | (input[i] & 0x3fu);
+    }
+    return cp;
+}
+
+static enum bidi_type bidi_class(uint32_t cp) {
+    if ((cp >= '0' && cp <= '9') || (cp >= 0x6f0u && cp <= 0x6f9u)) return B_EN;
+    if (cp == '+' || cp == '-') return B_ES;
+    if (cp == '#' || cp == '$' || cp == '%' || cp == 0xb0u ||
+        (cp >= 0xa2u && cp <= 0xa5u && cp != 0xa4u) || cp == 0x20acu) return B_ET;
+    if (cp == ',' || cp == '.' || cp == ':' || cp == '/' || cp == 0x60cu) return B_CS;
+    if (cp == ' ' || cp == 9u || cp == 0xa0u || cp == 0x3000u) return B_WS;
+    if ((cp >= 0x660u && cp <= 0x669u) || cp == 0x66bu || cp == 0x66cu) return B_AN;
+    if ((cp >= 0x64bu && cp <= 0x65fu) || cp == 0x670u ||
+        (cp >= 0x6d6u && cp <= 0x6edu && cp != 0x6ddu && cp != 0x6deu &&
+         cp != 0x6e5u && cp != 0x6e6u && cp != 0x6e9u) ||
+        (cp >= 0x591u && cp <= 0x5bdu) || (cp >= 0x300u && cp <= 0x36fu)) return B_NSM;
+    if ((cp >= 0x590u && cp <= 0x5ffu) || (cp >= 0x7c0u && cp <= 0x85fu) ||
+        (cp >= 0xfb1du && cp <= 0xfb4fu)) return B_R;
+    if ((cp >= 0x600u && cp <= 0x7bfu) || (cp >= 0x860u && cp <= 0x8ffu) ||
+        (cp >= 0xfb50u && cp <= 0xfdffu) || (cp >= 0xfe70u && cp <= 0xfeffu)) return B_AL;
+    if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+        (cp >= 0xc0u && cp <= 0x2afu && cp != 0xd7u && cp != 0xf7u)) return B_L;
+    return B_ON;
+}
+
+static uint8_t bidi_strong(uint8_t type) {
+    return type == B_EN || type == B_AN ? B_R : type;
+}
+
+lw_status lw_rec_dictionary_order_text(const lw_rec_dictionary* dictionary, char* text,
+                                      size_t bytes, lw_error* error) {
+    bidi_char* chars;
+    size_t count = 0u, i = 0u, cursor = 0u;
+    uint8_t paragraph = 0u, strong, boundary;
+    int has_rtl = 0;
+    int level;
+    if (!dictionary->has_rtl || bytes < 2u) return LW_STATUS_OK;
+    if (bytes > SIZE_MAX / sizeof(*chars) ||
+        (chars = (bidi_char*)malloc(bytes * sizeof(*chars))) == NULL) {
+        lw_set_error(error, LW_STATUS_OUT_OF_MEMORY, "unable to reorder OCR text");
+        return LW_STATUS_OUT_OF_MEMORY;
+    }
+    while (cursor < bytes) {
+        bidi_char* ch = &chars[count++];
+        const uint8_t* input = (const uint8_t*)text + cursor;
+        uint32_t cp = read_codepoint(input, &ch->length);
+        ch->type = (uint8_t)bidi_class(cp);
+        memcpy(ch->bytes, input, ch->length);
+        cursor += ch->length;
+        has_rtl |= ch->type == B_R || ch->type == B_AL;
+    }
+    if (!has_rtl) {
+        free(chars);
+        return LW_STATUS_OK;
+    }
+    for (i = 0u; i < count; ++i) {
+        if (chars[i].type == B_L) break;
+        if (chars[i].type == B_R || chars[i].type == B_AL) {
+            paragraph = 1u;
+            break;
+        }
+    }
+    boundary = paragraph ? B_R : B_L;
+    strong = boundary;
+    for (i = 0u; i < count; ++i) {
+        uint8_t type = chars[i].type;
+        if (type == B_NSM) type = i == 0u ? boundary : chars[i - 1u].level;
+        chars[i].level = type;
+        if (type == B_L || type == B_R || type == B_AL) strong = type;
+        if (type == B_EN && strong == B_AL) type = B_AN;
+        chars[i].type = type == B_AL ? B_R : type;
+    }
+    for (i = 1u; i + 1u < count; ++i) {
+        uint8_t before = chars[i - 1u].type, after = chars[i + 1u].type;
+        if (before == after &&
+            ((chars[i].type == B_ES && before == B_EN) ||
+             (chars[i].type == B_CS && (before == B_EN || before == B_AN)))) {
+            chars[i].type = before;
+        }
+    }
+    for (i = 0u; i < count;) {
+        size_t end = i;
+        if (chars[i].type != B_ET) { ++i; continue; }
+        while (end < count && chars[end].type == B_ET) ++end;
+        if ((i > 0u && chars[i - 1u].type == B_EN) ||
+            (end < count && chars[end].type == B_EN)) {
+            while (i < end) chars[i++].type = B_EN;
+        }
+        i = end;
+    }
+    strong = boundary;
+    for (i = 0u; i < count; ++i) {
+        uint8_t type = chars[i].type;
+        if (type == B_L || type == B_R) strong = type;
+        else if (type == B_EN && strong == B_L) chars[i].type = B_L;
+        else if (type == B_ES || type == B_ET || type == B_CS) chars[i].type = B_ON;
+    }
+    for (i = 0u; i < count;) {
+        size_t end = i;
+        uint8_t before, after;
+        if (chars[i].type != B_ON && chars[i].type != B_WS) { ++i; continue; }
+        while (end < count && (chars[end].type == B_ON || chars[end].type == B_WS)) ++end;
+        before = i == 0u ? boundary : bidi_strong(chars[i - 1u].type);
+        after = end == count ? boundary : bidi_strong(chars[end].type);
+        while (i < end) chars[i++].type = before == after ? before : boundary;
+    }
+    for (i = 0u; i < count; ++i) {
+        uint8_t type = chars[i].type;
+        chars[i].level = type == B_R ? 1u : (type == B_L && !paragraph ? 0u : 2u);
+    }
+    for (i = count; i > 0u; --i) {
+        uint8_t length;
+        if (bidi_class(read_codepoint(chars[i - 1u].bytes, &length)) != B_WS) break;
+        chars[i - 1u].level = paragraph;
+    }
+    for (level = 2; level >= 1; --level) {
+        for (i = 0u; i < count;) {
+            size_t begin = i, end;
+            if (chars[i].level < level) { ++i; continue; }
+            while (i < count && chars[i].level >= level) ++i;
+            end = i;
+            while (begin < --end) {
+                bidi_char tmp = chars[begin];
+                chars[begin++] = chars[end];
+                chars[end] = tmp;
+            }
+        }
+    }
+    cursor = 0u;
+    for (i = 0u; i < count; ++i) {
+        memcpy(text + cursor, chars[i].bytes, chars[i].length);
+        cursor += chars[i].length;
+    }
+    free(chars);
+    return LW_STATUS_OK;
 }
 
 static int count_entries(const uint8_t* bytes, uint32_t count, uint32_t start, uint32_t* result) {
@@ -215,6 +372,13 @@ lw_status lw_rec_dictionary_load(const char* path_utf8, lw_rec_dictionary** out_
         dictionary->lengths[entry_index] = label_end - cursor;
         ++entry_index;
         cursor = end < dictionary->byte_count ? end + 1u : dictionary->byte_count;
+    }
+    for (cursor = start; cursor < dictionary->byte_count && !dictionary->has_rtl;) {
+        uint8_t codepoint_length;
+        enum bidi_type type = bidi_class(
+            read_codepoint(dictionary->bytes + cursor, &codepoint_length));
+        dictionary->has_rtl = type == B_R || type == B_AL;
+        cursor += codepoint_length;
     }
     *out_dictionary = dictionary;
     lw_set_error(error, LW_STATUS_OK, "");

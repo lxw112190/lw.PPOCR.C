@@ -198,7 +198,7 @@ lw_status lw_scalar_binary_f32(lw_scalar_binary_op operation, const float* left,
 
     if (operation != LW_SCALAR_BINARY_ADD && operation != LW_SCALAR_BINARY_MUL &&
         operation != LW_SCALAR_BINARY_DIV && operation != LW_SCALAR_BINARY_SUB &&
-        operation != LW_SCALAR_BINARY_POW) {
+        operation != LW_SCALAR_BINARY_POW && operation != LW_SCALAR_BINARY_PRELU) {
         return LW_STATUS_INVALID_ARGUMENT;
     }
     if (left == NULL || right == NULL || output == NULL || output == left || output == right) {
@@ -246,8 +246,16 @@ lw_status lw_scalar_binary_f32(lw_scalar_binary_op operation, const float* left,
         return LW_STATUS_OUT_OF_BOUNDS;
     }
 
+    if (operation == LW_SCALAR_BINARY_PRELU && right_count == 1u) {
+        for (output_index = 0u; output_index < output_count; ++output_index) {
+            float value = left[(size_t)output_index];
+            output[(size_t)output_index] = value < 0.0f ? value * right[0] : value;
+        }
+        return LW_STATUS_OK;
+    }
     /* Prefer simple contiguous cases before the generic broadcasting loop. */
-    if (left_count == output_count && right_count == output_count) {
+    if (operation != LW_SCALAR_BINARY_PRELU &&
+        left_count == output_count && right_count == output_count) {
         dispatch_binary_contiguous_f32(operation, left, right, output, output_count);
         return LW_STATUS_OK;
     }
@@ -255,7 +263,7 @@ lw_status lw_scalar_binary_f32(lw_scalar_binary_op operation, const float* left,
         dispatch_binary_right_scalar_f32(operation, left, right[0], output, output_count);
         return LW_STATUS_OK;
     }
-    if (left_count == output_count &&
+    if (operation != LW_SCALAR_BINARY_PRELU && left_count == output_count &&
         try_dispatch_binary_single_axis_broadcast_f32(operation, left, right, output, right_rank,
                                                       right_dimensions, output_rank,
                                                       output_dimensions, output_count)) {
@@ -265,7 +273,9 @@ lw_status lw_scalar_binary_f32(lw_scalar_binary_op operation, const float* left,
     for (output_index = 0u; output_index < output_count; ++output_index) {
         float left_value = left[(size_t)left_offset];
         float right_value = right[(size_t)right_offset];
-        if (operation == LW_SCALAR_BINARY_ADD) {
+        if (operation == LW_SCALAR_BINARY_PRELU) {
+            output[(size_t)output_index] = left_value < 0.0f ? left_value * right_value : left_value;
+        } else if (operation == LW_SCALAR_BINARY_ADD) {
             output[(size_t)output_index] = left_value + right_value;
         } else if (operation == LW_SCALAR_BINARY_MUL) {
             output[(size_t)output_index] = left_value * right_value;

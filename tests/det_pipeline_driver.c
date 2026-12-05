@@ -1,3 +1,4 @@
+#include "db_geometry_internal.h"
 #include "det_internal.h"
 #include "lw_infer.h"
 
@@ -327,6 +328,100 @@ cleanup:
     return return_code;
 }
 
+static int run_contour(void) {
+    uint8_t bitmap[100] = {0};
+    det_point points[32];
+    uint32_t count;
+    uint32_t i;
+    uint32_t x;
+    uint32_t y;
+    int found_inner = 0;
+    for (y = 0u; y < 9u; ++y)
+        for (x = 0u; x < 9u; ++x)
+            if (x < 3u || y < 3u || y >= 6u)
+                bitmap[y * 10u + x] = 1u;
+    if (lw_db_trace_contour(bitmap, 10u, 10u, 0u, NULL, 0u, &count) != LW_STATUS_OK ||
+        count <= 4u || count > 32u ||
+        lw_db_trace_contour(bitmap, 10u, 10u, 0u, points, count - 1u, &i) !=
+            LW_STATUS_OUT_OF_BOUNDS || i != count ||
+        lw_db_trace_contour(bitmap, 10u, 10u, 0u, points, count, &i) != LW_STATUS_OK ||
+        i != count)
+        return 1;
+    for (i = 0u; i < count; ++i) {
+        x = (uint32_t)points[i].x;
+        y = (uint32_t)points[i].y;
+        if (x >= 10u || y >= 10u || bitmap[y * 10u + x] == 0u) return 1;
+        if (x == 2u && y >= 3u && y <= 5u) found_inner = 1;
+    }
+    memset(bitmap, 0, sizeof(bitmap));
+    bitmap[99] = 1u;
+    if (lw_db_trace_contour(bitmap, 10u, 10u, 99u, points, 32u, &count) != LW_STATUS_OK ||
+        count != 1u || points[0].x != 9.0f || points[0].y != 9.0f)
+        return 1;
+    return found_inner ? 0 : 1;
+}
+
+typedef struct polygon_observation {
+    uint32_t count;
+    int valid;
+} polygon_observation;
+
+static void observe_polygon(void* context, const lw_polygon_point* points,
+                            uint32_t count, float score) {
+    polygon_observation* observed = (polygon_observation*)context;
+    uint32_t i;
+    ++observed->count;
+    if (count <= 4u || score < 0.89f) observed->valid = 0;
+    for (i = 0u; i < count; ++i) {
+        if (points[i].x < 0.0f || points[i].x > 24.0f ||
+            points[i].y < 0.0f || points[i].y > 36.0f) observed->valid = 0;
+    }
+}
+
+static int run_polygon(void) {
+    const det_point contour[] = {
+        {0, 0}, {9, 0}, {9, 3}, {3, 3}, {3, 8}, {9, 8}, {9, 11}, {0, 11}
+    };
+    const uint32_t count = (uint32_t)(sizeof(contour) / sizeof(contour[0]));
+    float prediction[144];
+    float score;
+    uint32_t expanded;
+    uint32_t x;
+    uint32_t y;
+    uint32_t i;
+    float max_x = 0.0f;
+    polygon_observation observed = {0u, 1};
+    int return_code = 1;
+    lw_db_postprocess_workspace workspace = {0};
+    for (y = 0u; y < 12u; ++y)
+        for (x = 0u; x < 12u; ++x)
+            prediction[y * 12u + x] =
+                x <= 9u && (x <= 3u || y <= 3u || y >= 8u) ? 0.9f : 0.0f;
+    if (lw_db_prepare_polygon(contour, count, prediction, 12u, 12u, 0.95f, 0.5f,
+                              24u, 36u, &workspace, &expanded, &score) != LW_STATUS_OK ||
+        expanded != 0u || score < 0.89f ||
+        lw_db_prepare_polygon(contour, count, prediction, 12u, 12u, 0.89f, 2.0f,
+                              24u, 36u, &workspace, &expanded, &score) != LW_STATUS_OK ||
+        expanded <= 4u)
+        goto done;
+    for (i = 0u; i < expanded; ++i) {
+        const det_point point = workspace.unclip_result[i];
+        if (point.x < 0.0f || point.x > 24.0f || point.y < 0.0f || point.y > 36.0f)
+            goto done;
+        if (point.x > max_x) max_x = point.x;
+    }
+    if (max_x < 22.0f ||
+        lw_db_postprocess_seal_f32_ws(prediction, 12u, 12u, 0.2f, 0.89f, 0.5f, 1000u,
+                                      24u, 36u, observe_polygon, &observed, &expanded,
+                                      &workspace) != LW_STATUS_OK ||
+        expanded != 1u || observed.count != 1u || !observed.valid)
+        goto done;
+    return_code = 0;
+done:
+    lw_db_postprocess_workspace_free(&workspace);
+    return return_code;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2)
         return 2;
@@ -334,6 +429,10 @@ int main(int argc, char** argv) {
         return run_preprocess(argc, argv);
     if (strcmp(argv[1], "postprocess") == 0)
         return run_postprocess();
+    if (strcmp(argv[1], "polygon") == 0)
+        return run_polygon();
+    if (strcmp(argv[1], "contour") == 0)
+        return run_contour();
     if (strcmp(argv[1], "pipeline") == 0)
         return run_pipeline(argc, argv);
     return 2;

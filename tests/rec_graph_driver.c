@@ -31,6 +31,7 @@ int main(int argc, char** argv) {
     lw_status status;
     char* end = NULL;
     long width_value;
+    long height_value = 48;
     uint64_t input_count;
     uint64_t output_count = 1u;
     float* input = NULL;
@@ -39,8 +40,8 @@ int main(int argc, char** argv) {
     uint64_t index;
     int exit_code = 1;
 
-    if (argc != 4) {
-        fprintf(stderr, "usage: rec-graph-driver rec.lwm width output.f32\n");
+    if (argc != 4 && argc != 5) {
+        fprintf(stderr, "usage: rec-graph-driver model width output.f32 [height]\n");
         return 2;
     }
     errno = 0;
@@ -51,6 +52,15 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (argc == 5) {
+        errno = 0;
+        height_value = strtol(argv[4], &end, 10);
+        if (errno != 0 || end == argv[4] || *end != '\0' ||
+            height_value < 1 || height_value > INT32_MAX) {
+            fprintf(stderr, "invalid input height\n");
+            return 2;
+        }
+    }
     lw_error_init(&error);
     status = lw_model_load(argv[1], NULL, &model, &error);
     if (status != LW_STATUS_OK) {
@@ -62,7 +72,7 @@ int main(int argc, char** argv) {
     input_desc.rank = 4u;
     input_desc.dimensions[0] = 1;
     input_desc.dimensions[1] = 3;
-    input_desc.dimensions[2] = 48;
+    input_desc.dimensions[2] = (int32_t)height_value;
     input_desc.dimensions[3] = (int32_t)width_value;
     lw_error_init(&error);
     status = lw_session_create(model, &input_desc, 1u, NULL, &session, &error);
@@ -78,7 +88,7 @@ int main(int argc, char** argv) {
     for (index = 0u; index < output_desc.rank; ++index) {
         output_count *= (uint32_t)output_desc.dimensions[index];
     }
-    input_count = UINT64_C(1) * 3u * 48u * (uint32_t)width_value;
+    input_count = UINT64_C(3) * (uint32_t)height_value * (uint32_t)width_value;
     if (input_count > SIZE_MAX / sizeof(float) || output_count > SIZE_MAX / sizeof(float)) {
         fprintf(stderr, "test tensor size exceeds address space\n");
         goto cleanup;

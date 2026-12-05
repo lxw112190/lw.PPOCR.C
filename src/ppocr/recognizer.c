@@ -1052,6 +1052,24 @@ static void recognizer_try_backends(lw_recognizer* recognizer) {
     int32_t root_index;
     lw_x64_rec_program* root_program = NULL;
     uint32_t index;
+    /* These pinned PP-OCRv5 exports share the EnglishV5 attention graph.
+     * Use the reference executor until the compiled attention plan has parity. */
+    switch (recognizer->model->info.content_checksum) {
+    case UINT64_C(0x12b4f644b991ce87): /* English */
+    case UINT64_C(0xcf0f1d442e4ea5c0): /* Arabic */
+    case UINT64_C(0xc2a91a75e866a1db): /* Cyrillic */
+    case UINT64_C(0x412f5b7457a62adf): /* Devanagari */
+    case UINT64_C(0x9af716a1c7f1d683): /* East Slavic */
+    case UINT64_C(0x4aeda301a670ee83): /* Greek */
+    case UINT64_C(0xf75b19008cb3c363): /* Korean */
+    case UINT64_C(0x5f7659f02ef55abb): /* Latin */
+    case UINT64_C(0x20ecfb80eefce7d3): /* Tamil */
+    case UINT64_C(0x20007f42e4dd95ab): /* Telugu */
+    case UINT64_C(0xfcb662fedbf21055): /* Thai */
+        return;
+    default:
+        break;
+    }
 #if !defined(__EMSCRIPTEN__)
     if (!lw_simd_level_is_avx2(cpu.simd) || !cpu.has_avx2_fma) return;
 #endif
@@ -1653,6 +1671,10 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
                                        execution_time_steps, recognizer->info.class_count,
                                        text_utf8, text_capacity, &required_capacity, &score,
                                        &emitted_count, error);
+    }
+    if (status == LW_STATUS_OK && text_utf8 != NULL && required_capacity > 1u) {
+        status = lw_rec_dictionary_order_text(recognizer->dictionary, text_utf8,
+                                              (size_t)(required_capacity - 1u), error);
     }
     output.emitted_count = emitted_count;
     output.score = score;

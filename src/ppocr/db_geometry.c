@@ -153,6 +153,21 @@ static void rectangle_points(const det_rectangle* rectangle, float expansion, de
         from_projection(rectangle, rectangle->min_u - expansion, rectangle->max_v + expansion);
 }
 
+int lw_db_fit_minimum_quad(det_point* points, uint32_t count, det_point* hull,
+                           det_point quad[4], float* area) {
+    det_rectangle rectangle;
+    uint32_t first = 0u, i;
+    det_point corners[4];
+    if (!minimum_rectangle(hull, convex_hull(points, count, hull), &rectangle))
+        return 0;
+    *area = (rectangle.max_u - rectangle.min_u) * (rectangle.max_v - rectangle.min_v);
+    rectangle_points(&rectangle, 0.0f, corners);
+    for (i = 1u; i < 4u; ++i)
+        if (corners[i].x + corners[i].y < corners[first].x + corners[first].y) first = i;
+    for (i = 0u; i < 4u; ++i) quad[i] = corners[(first + i) % 4u];
+    return 1;
+}
+
 /* PaddleOCR order_points_clockwise: x+y minimal is top-left, maximal is
  * bottom-right, and the y-x difference splits the remaining two corners. A
  * 45-degree tie falls back to centroid-angle ordering. */
@@ -427,7 +442,7 @@ static uint32_t offset_round(const det_point* box, uint32_t count, double delta,
  * polygon, averaging the prediction map. */
 static float polygon_score(const float* prediction, uint32_t width, uint32_t height,
                            const det_point* polygon, uint32_t count,
-                           lw_db_postprocess_workspace* workspace) {
+                           lw_db_postprocess_workspace* workspace, uint8_t* mask) {
     float* thresholds = workspace->score_thresholds;
     int32_t* hit_low = workspace->score_hit_low;
     int32_t* hit_high = workspace->score_hit_high;
@@ -523,7 +538,9 @@ static float polygon_score(const float* prediction, uint32_t width, uint32_t hei
                 }
             }
             if (inside) {
-                sum += prediction[(size_t)((uint64_t)(uint32_t)y * width + (uint32_t)x)];
+                size_t index = (size_t)y * width + (uint32_t)x;
+                sum += prediction[index];
+                if (mask != NULL) mask[index] = 1u;
                 ++pixel_count;
             }
         }
@@ -552,6 +569,11 @@ static lw_status workspace_grow_polygon(lw_db_postprocess_workspace* workspace, 
         return LW_STATUS_OUT_OF_BOUNDS;
     }
     capacity = count * DET_UNCLIP_POINTS_PER_CORNER + DET_UNCLIP_EXTRA_POINTS;
+    if (!lw_db_allocation_fits(capacity, sizeof(det_point)) ||
+        !lw_db_allocation_fits((uint64_t)count * 2u, sizeof(int64_t)) ||
+        !lw_db_allocation_fits((uint64_t)count * 2u, sizeof(double))) {
+        return LW_STATUS_OUT_OF_BOUNDS;
+    }
     if (workspace->unclip_capacity < capacity) {
         int64_t* pts = (int64_t*)malloc((size_t)count * 2u * sizeof(*pts));
         double* normals = (double*)malloc((size_t)count * 2u * sizeof(*normals));
@@ -600,6 +622,119 @@ static lw_status workspace_grow_polygon(lw_db_postprocess_workspace* workspace, 
     return LW_STATUS_OK;
 }
 
+/* Rasterizing the Minkowski sum as the union of the polygon fill and
+ * round edge capsules removes overlapping loops at concave joins. */
+static void expand_polygon_mask(uint8_t* mask, uint32_t width, uint32_t height,
+                                const det_point* points, uint32_t count, double radius) {
+    double radius_squared = radius * radius;
+    uint32_t i;
+    for (i = 0u; i < count; ++i) {
+        const det_point a = points[i];
+        const det_point b = points[(i + 1u) % count];
+        double dx = (double)b.x - a.x;
+        double dy = (double)b.y - a.y;
+        double length_squared = dx * dx + dy * dy;
+        int32_t left = (int32_t)fmax(0.0, ceil(fmin(a.x, b.x) - radius));
+        int32_t top = (int32_t)fmax(0.0, ceil(fmin(a.y, b.y) - radius));
+        int32_t right = (int32_t)fmin(width - 1.0, floor(fmax(a.x, b.x) + radius));
+        int32_t bottom = (int32_t)fmin(height - 1.0, floor(fmax(a.y, b.y) + radius));
+        int32_t y;
+        if (length_squared == 0.0) continue;
+        for (y = top; y <= bottom; ++y) {
+            int32_t x;
+            for (x = left; x <= right; ++x) {
+                size_t index = (size_t)y * width + (uint32_t)x;
+                double px;
+                double py;
+                double t;
+                if (mask[index] != 0u) continue;
+                px = (double)x - a.x;
+                py = (double)y - a.y;
+                t = fmax(0.0, fmin(1.0, (px * dx + py * dy) / length_squared));
+                px -= t * dx;
+                py -= t * dy;
+                if (px * px + py * py <= radius_squared) mask[index] = 1u;
+            }
+        }
+    }
+}
+
+lw_status lw_db_prepare_polygon(const det_point* contour, uint32_t count,
+                                const float* prediction, uint32_t map_width, uint32_t map_height,
+                                float box_threshold, float unclip_ratio,
+                                uint32_t source_width, uint32_t source_height,
+                                lw_db_postprocess_workspace* workspace,
+                                uint32_t* point_count, float* score) {
+    double area;
+    double perimeter = 0.0;
+    double distance;
+    uint32_t i;
+    uint32_t expanded;
+    uint32_t seed;
+    uint64_t pixels = (uint64_t)map_width * map_height;
+    uint32_t written = 0u;
+    lw_status status;
+
+    *point_count = 0u;
+    *score = 0.0f;
+    if (pixels == 0u || pixels > UINT32_MAX ||
+        map_width > INT32_MAX || map_height > INT32_MAX)
+        return LW_STATUS_INVALID_SHAPE;
+    if (count < 3u) return LW_STATUS_OK;
+    area = fabs(signed_area(contour, count));
+    if (area <= 0.0) return LW_STATUS_OK;
+    for (i = 0u; i < count; ++i) {
+        const det_point a = contour[i];
+        const det_point b = contour[(i + 1u) % count];
+        perimeter += hypot((double)b.x - a.x, (double)b.y - a.y);
+    }
+    distance = area * unclip_ratio / perimeter;
+    if (!isfinite(distance) || distance <= 0.0) return LW_STATUS_OK;
+    status = workspace_grow_polygon(workspace, count);
+    if (status != LW_STATUS_OK) return status;
+    if (workspace->polygon_mask_capacity < (size_t)pixels) {
+        uint8_t* mask = (uint8_t*)realloc(workspace->polygon_mask, (size_t)pixels);
+        if (mask == NULL) return LW_STATUS_OUT_OF_MEMORY;
+        workspace->polygon_mask = mask;
+        workspace->polygon_mask_capacity = (size_t)pixels;
+    }
+    memset(workspace->polygon_mask, 0, (size_t)pixels);
+    *score = polygon_score(prediction, map_width, map_height, contour, count, workspace,
+                           workspace->polygon_mask);
+    if (!isfinite(*score) || *score < box_threshold) return LW_STATUS_OK;
+
+    expand_polygon_mask(workspace->polygon_mask, map_width, map_height, contour, count, distance);
+    for (seed = 0u; seed < pixels && workspace->polygon_mask[seed] == 0u; ++seed) {}
+    if (seed == pixels) return LW_STATUS_OK;
+    status = lw_db_trace_contour(workspace->polygon_mask, map_width, map_height, seed,
+                                 workspace->unclip_result, workspace->unclip_capacity, &expanded);
+    if (status == LW_STATUS_OUT_OF_BOUNDS) {
+        status = workspace_grow_polygon(workspace, expanded);
+        if (status != LW_STATUS_OK) return status;
+        status = lw_db_trace_contour(workspace->polygon_mask, map_width, map_height, seed,
+                                     workspace->unclip_result, workspace->unclip_capacity, &expanded);
+    }
+    if (status != LW_STATUS_OK) return status;
+    for (i = 0u; i < expanded; ++i) {
+        det_point point = workspace->unclip_result[i];
+        point.x = clamp_coord(round_half_even_f(point.x / (float)map_width * source_width),
+                               (float)source_width);
+        point.y = clamp_coord(round_half_even_f(point.y / (float)map_height * source_height),
+                               (float)source_height);
+        if (written == 0u || point.x != workspace->unclip_result[written - 1u].x ||
+            point.y != workspace->unclip_result[written - 1u].y) {
+            workspace->unclip_result[written++] = point;
+        }
+    }
+    if (written > 1u &&
+        workspace->unclip_result[0].x == workspace->unclip_result[written - 1u].x &&
+        workspace->unclip_result[0].y == workspace->unclip_result[written - 1u].y)
+        --written;
+    if (written >= 3u && fabs(signed_area(workspace->unclip_result, written)) > 0.0)
+        *point_count = written;
+    return LW_STATUS_OK;
+}
+
 /* Reference TryBuildDetection: min-area rect of the contour -> PolygonScore
  * on the mini-box -> Clipper-style round-join unclip -> min-area rect of the
  * expanded polygon -> round-half-even remap to source coordinates -> min-area
@@ -632,7 +767,7 @@ static int try_build_detection(const float* prediction, uint32_t map_width, uint
     rectangle_points(&rectangle, 0.0f, mini_box);
     order_clockwise(mini_box);
     if (workspace_grow_polygon(workspace, 4u) != LW_STATUS_OK) return 0;
-    score = polygon_score(prediction, map_width, map_height, mini_box, 4u, workspace);
+    score = polygon_score(prediction, map_width, map_height, mini_box, 4u, workspace, NULL);
     if (!isfinite(score) || score < box_threshold) return 0;
     area_value = fabs(signed_area(mini_box, 4u));
     perimeter = 0.0;

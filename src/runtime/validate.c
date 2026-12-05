@@ -102,6 +102,9 @@ static uint32_t expected_param_size(uint16_t op) {
         return 16u;
     case 7u:
         return 24u;
+    case 36u:
+    case 37u:
+    case 38u:
     case 8u:
         return 48u;
     case 10u:
@@ -124,6 +127,26 @@ static uint32_t expected_param_size(uint16_t op) {
         return 32u;
     case 25u:
         return 136u;
+    case 26u:
+        return 8u;
+    case 27u:
+        return 16u;
+    case 28u:
+        return 72u;
+    case 46u:
+        return 112u;
+    case 40u:
+        return 40u;
+    case 39u:
+        return 16u;
+    case 33u:
+        return 40u;
+    case 34u:
+    case 41u:
+        return 8u;
+    case 31u:
+    case 32u:
+        return 16u;
     default:
         return 0u;
     }
@@ -167,10 +190,10 @@ static lw_status validate_params(const uint8_t* p, uint16_t op, uint32_t size, l
             return fail(error, LW_STATUS_INVALID_FORMAT,
                         "invalid BatchNormalization parameter record");
         }
-    } else if (op == 8u) {
+    } else if (op == 8u || (op >= 36u && op <= 38u)) {
         if (read_u16(p + 2) > LWM_V0_MAX_DIMS || read_u32(p + 4) > 1u || read_u32(p + 8) > 1u ||
             read_u32(p + 44) != 0u) {
-            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid ReduceMean parameter record");
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid reduction parameter record");
         }
     } else if (op == 10u || op == 19u) {
         if (read_u16(p + 2) != 0u || read_u32(p + 4) != 2u || read_u32(p + 40) > 1u ||
@@ -215,6 +238,60 @@ static lw_status validate_params(const uint8_t* p, uint16_t op, uint32_t size, l
                 return fail(error, LW_STATUS_INVALID_FORMAT, "Resize scale is invalid");
             }
         }
+    } else if (op == 46u) {
+        if (read_u16(p + 2u) > LWM_V0_MAX_DIMS || read_u32(p + 4u) > LWM_V0_MAX_DIMS)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid shape value parameters");
+    } else if (op == 41u) {
+        if (read_u16(p + 2u) != 0u || read_u32(p + 4u) >= LWM_V0_MAX_DIMS)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid GatherND parameters");
+    } else if (op == 40u) {
+        uint32_t rank = read_u16(p + 2u);
+        if (rank > LWM_V0_MAX_DIMS || read_u32(p + 36u) != 0u)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid Tile parameters");
+        for (i = 0u; i < rank; ++i) {
+            int32_t repeat = read_i32(p + 4u + i * 4u);
+            if (repeat == 0 || repeat < -(int32_t)LWM_V0_MAX_DIMS)
+                return fail(error, LW_STATUS_INVALID_FORMAT, "invalid Tile repeat");
+        }
+    } else if (op == 39u) {
+        if (read_u16(p + 2u) > LWM_V0_MAX_DIMS || read_i32(p + 8u) == 0)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid Range parameters");
+    } else if (op == 34u) {
+        uint32_t to = read_u32(p + 4u);
+        if (read_u16(p + 2u) != 0u || (to != 1u && to != 6u && to != 7u && to != 9u))
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid Cast target");
+    } else if (op == 33u) {
+        uint32_t rank = read_u16(p + 2u);
+        if (rank == 0u || rank > LWM_V0_MAX_DIMS || read_u32(p + 36u) != 0u)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid Expand parameters");
+        for (i = 0u; i < rank; ++i)
+            if (read_i32(p + 4u + i * 4u) < 0)
+                return fail(error, LW_STATUS_INVALID_FORMAT, "invalid Expand extent");
+    } else if (op == 32u) {
+        float epsilon = read_f32(p + 8u);
+        if (read_u16(p + 2u) != 0u || !isfinite(epsilon) || epsilon < 0.0f ||
+            read_u32(p + 12u) != 0u)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid LayerNormalization parameters");
+    } else if (op == 31u) {
+        if (read_u16(p + 2u) != 0u || read_u32(p + 8u) == 0u || read_u32(p + 12u) > 1u)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid TopK parameter record");
+    } else if (op == 28u) {
+        uint32_t rank = read_u16(p + 2u);
+        if (rank == 0u || rank > LWM_V0_MAX_DIMS || read_u32(p + 4u) != 0u)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid reflect Pad parameter record");
+        for (i = 0u; i < 2u * LWM_V0_MAX_DIMS; ++i) {
+            int32_t pad = read_i32(p + 8u + i * 4u);
+            if (pad < 0 || (i >= rank * 2u && pad != 0))
+                return fail(error, LW_STATUS_INVALID_FORMAT, "invalid reflect Pad extent");
+        }
+    } else if (op == 27u) {
+        if (read_u16(p + 2u) != 0u || read_i32(p + 4u) < 0 ||
+            read_i32(p + 8u) < 0 || read_u32(p + 12u) > 3u ||
+            (read_u32(p + 12u) == 3u && (read_u32(p + 4u) == 0u || read_u32(p + 8u) == 0u)))
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid linear Resize parameter record");
+    } else if (op == 26u) {
+        if (read_u16(p + 2u) != 0u || read_u32(p + 4u) > 1u)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid GridSample parameter record");
     } else if (op == 25u) {
         if (read_u16(p + 2u) == 0u || read_u16(p + 2u) > LWM_V0_MAX_DIMS ||
             read_u32(p + 132u) != 0u) {
@@ -375,7 +452,7 @@ lw_status lw_validate_lwm_v0(lw_model* model, lw_error* error) {
         uint32_t expected_size;
         uint32_t j;
         lw_status param_status;
-        if (op == 0u || op > 25u || input_count > LWM_V0_MAX_NODE_INPUTS || output_count == 0u ||
+        if (op == 0u || op > 50u || op == 48u || input_count > LWM_V0_MAX_NODE_INPUTS || output_count == 0u ||
             output_count > LWM_V0_MAX_NODE_OUTPUTS || read_u16(n + 6) != 0u ||
             read_u32(n + 68) != 0u) {
             return fail(error, LW_STATUS_INVALID_FORMAT,

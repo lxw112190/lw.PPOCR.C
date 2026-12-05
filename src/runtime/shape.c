@@ -212,6 +212,28 @@ lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
     uint32_t i;
     lw_status status;
 
+    if (op == 31u) {
+        uint32_t index;
+        int64_t axis;
+        uint32_t k;
+        if (input_count != 1u || output_count != 2u)
+            return shape_fail(error, "TopK arity mismatch");
+        index = lwm_read_u32(node + 8u);
+        axis = lwm_read_i32(params + 4u);
+        rank = session->tensors[index].rank;
+        if (axis < 0) axis += rank;
+        k = lwm_read_u32(params + 8u);
+        memcpy(dimensions, session->tensors[index].dimensions, sizeof(dimensions));
+        if (session->tensors[index].dtype != LW_DTYPE_F32 || axis < 0 || axis >= rank ||
+            k == 0u || k > (uint32_t)dimensions[axis])
+            return shape_fail(error, "TopK axis or K is invalid");
+        dimensions[axis] = (int32_t)k;
+        status = set_tensor_shape(&session->tensors[lwm_read_u32(node + 40u)], LW_DTYPE_F32,
+                                  rank, dimensions, max_tensor_size, error);
+        if (status != LW_STATUS_OK) return status;
+        return set_tensor_shape(&session->tensors[lwm_read_u32(node + 44u)], LW_DTYPE_I64,
+                                rank, dimensions, max_tensor_size, error);
+    }
     if (output_count != 1u) {
         return shape_fail(error, "current REC shape resolver requires one output per node");
     }
@@ -220,6 +242,23 @@ lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
     }
     output = &session->tensors[lwm_read_u32(node + 40)];
 
+    if (op == 46u) {
+        uint32_t count = lwm_read_u32(params + 4u), elements = 1u;
+        rank = lwm_read_u16(params + 2u);
+        if (rank > LW_MAX_DIMS || count > LW_MAX_DIMS || input_count > 1u)
+            return shape_fail(error, "Invalid shape value tensor");
+        for (i = 0u; i < rank; ++i) {
+            dimensions[i] = lwm_read_i32(params + 8u + i * 4u);
+            if (dimensions[i] <= 0 || (uint32_t)dimensions[i] > LW_MAX_DIMS / elements)
+                return shape_fail(error, "Shape value tensor extent out of bounds");
+            elements *= (uint32_t)dimensions[i];
+        }
+        if (elements != count) return shape_fail(error, "Shape value element count mismatch");
+        for (i = 0u; i < count; ++i)
+            if (params[104u+i] != 0u && (input_count != 1u || params[104u+i] > inputs[0]->rank))
+                return shape_fail(error, "Shape value reference is invalid");
+        return set_tensor_shape(output, LW_DTYPE_F32, rank, dimensions, max_tensor_size, error);
+    }
     if (op == 2u || op == 3u || op == 4u || op == 22u || op == 24u) {
         if (input_count != 2u) {
             return shape_fail(error, "elementwise node has invalid arity");
@@ -228,7 +267,154 @@ lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
         if (status != LW_STATUS_OK) {
             return status;
         }
-    } else if (op == 5u || op == 6u || op == 9u || op == 15u || op == 21u || op == 23u) {
+    } else if (op == 50u) {
+        uint32_t prefix, tuple, update_axis = 0u;
+        if (input_count != 3u || inputs[0]->dtype != inputs[2]->dtype ||
+            inputs[1]->dtype != LW_DTYPE_I64 || inputs[1]->rank == 0u)
+            return shape_fail(error, "ScatterND inputs or types are invalid");
+        rank = inputs[0]->rank;
+        prefix = inputs[1]->rank - 1u;
+        tuple = (uint32_t)inputs[1]->dimensions[prefix];
+        if (tuple == 0u || tuple > rank || inputs[2]->rank != prefix + rank - tuple)
+            return shape_fail(error, "ScatterND update rank is invalid");
+        for (i = 0u; i < prefix; ++i)
+            if (inputs[2]->dimensions[update_axis++] != inputs[1]->dimensions[i])
+                return shape_fail(error, "ScatterND index and update extents differ");
+        for (i = tuple; i < rank; ++i)
+            if (inputs[2]->dimensions[update_axis++] != inputs[0]->dimensions[i])
+                return shape_fail(error, "ScatterND slice and update extents differ");
+        memcpy(dimensions, inputs[0]->dimensions, rank * sizeof(dimensions[0]));
+    } else if (op == 49u) {
+        if (input_count != 2u || inputs[0]->dtype != LW_DTYPE_I64 || inputs[1]->dtype != LW_DTYPE_I64)
+            return shape_fail(error, "Mod requires two int64 inputs");
+        status = broadcast_shape(inputs[0], inputs[1], &rank, dimensions, error);
+        if (status != LW_STATUS_OK) return status;
+    } else if (op == 47u) {
+        if (input_count != 2u || inputs[0]->dtype != LW_DTYPE_F32 || inputs[1]->dtype != LW_DTYPE_F32 ||
+            inputs[0]->rank != 3u || inputs[1]->rank != 3u ||
+            inputs[0]->dimensions[2] != inputs[1]->dimensions[2] ||
+            !broadcast_dimension(inputs[0]->dimensions[0], inputs[1]->dimensions[0], &dimensions[0]))
+            return shape_fail(error, "Einsum batch or contraction dimensions are invalid");
+        rank = 3u;
+        dimensions[1] = inputs[0]->dimensions[1];
+        dimensions[2] = inputs[1]->dimensions[1];
+    } else if (op == 42u) {
+        if (input_count != 2u || inputs[0]->dtype != LW_DTYPE_F32 || inputs[1]->dtype != LW_DTYPE_F32)
+            return shape_fail(error, "Greater requires two float inputs");
+        status = broadcast_shape(inputs[0], inputs[1], &rank, dimensions, error);
+        if (status != LW_STATUS_OK) return status;
+        return set_tensor_shape(output, LW_DTYPE_U8, rank, dimensions, max_tensor_size, error);
+    } else if (op == 43u || op == 44u || op == 45u) {
+        if (input_count != (op == 45u ? 3u : 1u) || inputs[0]->dtype != LW_DTYPE_F32)
+            return shape_fail(error, "Invalid float unary operator inputs");
+        if (op == 45u && (inputs[1]->dtype != LW_DTYPE_F32 || inputs[2]->dtype != LW_DTYPE_F32 ||
+                          inputs[1]->rank != 0u || inputs[2]->rank != 0u))
+            return shape_fail(error, "Clip requires scalar float bounds");
+        rank = inputs[0]->rank;
+        memcpy(dimensions, inputs[0]->dimensions, rank * sizeof(dimensions[0]));
+    } else if (op == 41u) {
+        uint32_t batch = lwm_read_u32(params + 4u);
+        uint32_t tuple;
+        if (input_count != 2u || inputs[1]->dtype != LW_DTYPE_I64 ||
+            batch >= inputs[0]->rank || batch >= inputs[1]->rank)
+            return shape_fail(error, "GatherND arity or rank is invalid");
+        tuple = (uint32_t)inputs[1]->dimensions[inputs[1]->rank - 1u];
+        if (tuple == 0u || tuple > inputs[0]->rank - batch ||
+            inputs[1]->rank - 1u + inputs[0]->rank - batch - tuple > LW_MAX_DIMS)
+            return shape_fail(error, "GatherND index tuple width is invalid");
+        for (i = 0u; i < batch; ++i)
+            if (inputs[0]->dimensions[i] != inputs[1]->dimensions[i])
+                return shape_fail(error, "GatherND batch extents differ");
+        for (i = 0u; i + 1u < inputs[1]->rank; ++i) dimensions[rank++] = inputs[1]->dimensions[i];
+        for (i = batch + tuple; i < inputs[0]->rank; ++i) dimensions[rank++] = inputs[0]->dimensions[i];
+    } else if (op == 40u) {
+        rank = lwm_read_u16(params + 2u);
+        if (input_count == 0u || input_count > 2u || inputs[0]->rank != rank)
+            return shape_fail(error, "Tile rank or arity mismatch");
+        for (i = 0u; i < rank; ++i) {
+            int32_t repeat = lwm_read_i32(params + 4u + i * 4u);
+            if (repeat < 0) {
+                uint32_t axis = (uint32_t)(-(int64_t)repeat);
+                if (input_count != 2u || axis > inputs[1]->rank)
+                    return shape_fail(error, "Tile shape reference is invalid");
+                repeat = inputs[1]->dimensions[axis - 1u];
+            }
+            if (repeat <= 0 || inputs[0]->dimensions[i] > INT32_MAX / repeat)
+                return shape_fail(error, "Tile extent outside supported bounds");
+            dimensions[i] = inputs[0]->dimensions[i] * repeat;
+        }
+    } else if (op == 39u) {
+        uint32_t axis = lwm_read_u16(params + 2u);
+        int64_t start = lwm_read_i32(params + 4u);
+        int64_t step = lwm_read_i32(params + 8u);
+        int64_t limit = lwm_read_i32(params + 12u);
+        int64_t distance, count;
+        if (input_count != (axis == 0u ? 0u : 1u) || step == 0)
+            return shape_fail(error, "Range controls are invalid");
+        if (axis != 0u) {
+            if (axis > inputs[0]->rank) return shape_fail(error, "Range axis is invalid");
+            limit = inputs[0]->dimensions[axis - 1u];
+        }
+        distance = step > 0 ? limit - start : start - limit;
+        if (step < 0) step = -step;
+        count = distance > 0 ? (distance + step - 1) / step : 0;
+        if (count == 0 || count > INT32_MAX)
+            return shape_fail(error, "Range length outside supported bounds");
+        dimensions[0] = (int32_t)count;
+        return set_tensor_shape(output, LW_DTYPE_I64, 1u, dimensions, max_tensor_size, error);
+    } else if (op == 35u) {
+        lw_runtime_tensor condition;
+        lw_runtime_tensor branches = {0};
+        if (input_count != 3u || inputs[0]->dtype != LW_DTYPE_U8 ||
+            inputs[1]->dtype != LW_DTYPE_F32 || inputs[2]->dtype != LW_DTYPE_F32)
+            return shape_fail(error, "Where requires a boolean condition and float branches");
+        branches.dtype = LW_DTYPE_F32;
+        status = broadcast_shape(inputs[1], inputs[2], &branches.rank, branches.dimensions, error);
+        if (status != LW_STATUS_OK) return status;
+        condition = *inputs[0];
+        condition.dtype = LW_DTYPE_F32;
+        status = broadcast_shape(&condition, &branches, &rank, dimensions, error);
+        if (status != LW_STATUS_OK) return status;
+    } else if (op == 34u) {
+        uint32_t to = lwm_read_u32(params + 4u);
+        uint32_t dtype = to == 1u ? LW_DTYPE_F32 : to == 6u ? LW_DTYPE_I32 :
+                         to == 7u ? LW_DTYPE_I64 : LW_DTYPE_U8;
+        if (input_count != 1u || output->dtype != dtype)
+            return shape_fail(error, "Cast output type mismatch");
+        rank = inputs[0]->rank;
+        memcpy(dimensions, inputs[0]->dimensions, rank * sizeof(dimensions[0]));
+    } else if (op == 33u) {
+        lw_runtime_tensor target = {0};
+        if (input_count < 1u || input_count > 2u)
+            return shape_fail(error, "Expand requires valid inputs");
+        target.dtype = inputs[0]->dtype;
+        target.rank = lwm_read_u16(params + 2u);
+        for (i = 0u; i < target.rank; ++i) {
+            int32_t extent = lwm_read_i32(params + 4u + i * 4u);
+            if (extent == 0) {
+                if (input_count != 2u || inputs[1]->rank != target.rank)
+                    return shape_fail(error, "Expand shape reference rank mismatch");
+                extent = inputs[1]->dimensions[i];
+            }
+            target.dimensions[i] = extent;
+        }
+        status = broadcast_shape(inputs[0], &target, &rank, dimensions, error);
+        if (status != LW_STATUS_OK) return status;
+    } else if (op == 32u) {
+        int64_t axis = lwm_read_i32(params + 4u);
+        if (input_count != 2u && input_count != 3u)
+            return shape_fail(error, "LayerNormalization arity mismatch");
+        rank = inputs[0]->rank;
+        if (axis < 0) axis += rank;
+        if (rank == 0u || axis != (int64_t)rank - 1 || inputs[0]->dtype != LW_DTYPE_F32)
+            return shape_fail(error, "LayerNormalization requires the last float axis");
+        for (i = 1u; i < input_count; ++i) {
+            if (inputs[i]->dtype != LW_DTYPE_F32 || inputs[i]->rank != 1u ||
+                inputs[i]->dimensions[0] != inputs[0]->dimensions[rank - 1u])
+                return shape_fail(error, "LayerNormalization scale or bias shape mismatch");
+        }
+        memcpy(dimensions, inputs[0]->dimensions, sizeof(dimensions));
+    } else if (op == 5u || op == 6u || op == 9u || op == 15u || op == 21u || op == 23u || op == 30u) {
         if (input_count != 1u) {
             return shape_fail(error, "unary node has invalid arity");
         }
@@ -302,13 +488,13 @@ lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
         }
         rank = inputs[0]->rank;
         memcpy(dimensions, inputs[0]->dimensions, sizeof(dimensions));
-    } else if (op == 8u) {
+    } else if (op == 8u || (op >= 36u && op <= 38u)) {
         uint32_t axes_count;
         uint32_t keepdims;
         int reduced[LW_MAX_DIMS] = {0};
         uint32_t output_index = 0u;
         if (input_count != 1u) {
-            return shape_fail(error, "ReduceMean has invalid arity");
+            return shape_fail(error, "Reduction has invalid arity");
         }
         axes_count = lwm_read_u16(params + 2);
         keepdims = lwm_read_u32(params + 4);
@@ -324,7 +510,7 @@ lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
                 uint32_t axis;
                 if (!normalize_axis(lwm_read_i32(params + 12u + i * 4u), inputs[0]->rank, &axis) ||
                     reduced[axis]) {
-                    return shape_fail(error, "ReduceMean axes are invalid or duplicated");
+                    return shape_fail(error, "Reduction axes are invalid or duplicated");
                 }
                 reduced[axis] = 1;
             }
@@ -548,6 +734,60 @@ lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
             return shape_fail(error, "ConvTranspose channel, kernel, or output shape is invalid");
         }
         dimensions[1] = (int32_t)output_channels;
+    } else if (op == 28u) {
+        rank = lwm_read_u16(params + 2u);
+        if (input_count != 1u || inputs[0]->rank != rank || inputs[0]->dtype != LW_DTYPE_F32)
+            return shape_fail(error, "reflect Pad requires rank-matched float input");
+        for (i = 0u; i < rank; ++i) {
+            int32_t before = lwm_read_i32(params + 8u + i * 4u);
+            int32_t after = lwm_read_i32(params + 8u + (rank + i) * 4u);
+            int32_t size = inputs[0]->dimensions[i];
+            int64_t extent = (int64_t)size + before + after;
+            if (before >= size || after >= size || extent > INT32_MAX)
+                return shape_fail(error, "reflect Pad extent exceeds input dimension");
+            dimensions[i] = (int32_t)extent;
+        }
+    } else if (op == 29u) {
+        if (input_count != 2u || inputs[0]->dtype != LW_DTYPE_F32 ||
+            inputs[1]->dtype != LW_DTYPE_F32 || inputs[1]->rank > inputs[0]->rank)
+            return shape_fail(error, "PRelu requires float inputs with a broadcastable slope");
+        status = broadcast_shape(inputs[0], inputs[1], &rank, dimensions, error);
+        if (status != LW_STATUS_OK) return status;
+        for (i = 0u; i < rank; ++i)
+            if (dimensions[i] != inputs[0]->dimensions[i])
+                return shape_fail(error, "PRelu slope cannot expand the input");
+    } else if (op == 27u) {
+        int32_t height = lwm_read_i32(params + 4u);
+        int32_t width = lwm_read_i32(params + 8u);
+        uint32_t mode = lwm_read_u32(params + 12u);
+        uint32_t reference = height == 0 || width == 0;
+        if (input_count != 1u + reference || inputs[0]->rank != 4u ||
+            inputs[0]->dtype != LW_DTYPE_F32 || (reference && inputs[1]->rank != 4u))
+            return shape_fail(error, "linear Resize requires NCHW spatial sizes");
+        rank = 4u;
+        dimensions[0] = inputs[0]->dimensions[0];
+        dimensions[1] = inputs[0]->dimensions[1];
+        dimensions[2] = height == 0 ? inputs[1]->dimensions[2] : height;
+        dimensions[3] = width == 0 ? inputs[1]->dimensions[3] : width;
+        if (mode == 3u) {
+            int64_t h = (int64_t)height * inputs[0]->dimensions[2];
+            int64_t w = (int64_t)width * inputs[0]->dimensions[3];
+            if (h <= 0 || w <= 0 || h > INT32_MAX || w > INT32_MAX)
+                return shape_fail(error, "linear Resize scaled dimension is invalid");
+            dimensions[2] = (int32_t)h;
+            dimensions[3] = (int32_t)w;
+        }
+    } else if (op == 26u) {
+        if (input_count != 2u || inputs[0]->rank != 4u || inputs[1]->rank != 4u ||
+            inputs[0]->dtype != LW_DTYPE_F32 || inputs[1]->dtype != LW_DTYPE_F32 ||
+            inputs[1]->dimensions[0] != inputs[0]->dimensions[0] ||
+            inputs[1]->dimensions[3] != 2)
+            return shape_fail(error, "GridSample requires NCHW input and matching NHW2 grid");
+        rank = 4u;
+        dimensions[0] = inputs[0]->dimensions[0];
+        dimensions[1] = inputs[0]->dimensions[1];
+        dimensions[2] = inputs[1]->dimensions[1];
+        dimensions[3] = inputs[1]->dimensions[2];
     } else if (op == 20u) {
         uint32_t scale_count = lwm_read_u16(params + 2);
         if (input_count != 1u || scale_count != inputs[0]->rank) {
@@ -567,7 +807,8 @@ lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
                      "shape resolver encountered an unsupported operator");
         return LW_STATUS_UNSUPPORTED;
     }
-    return set_tensor_shape(output, inputs[0]->dtype, rank, dimensions, max_tensor_size, error);
+    return set_tensor_shape(output, op == 35u ? LW_DTYPE_F32 : op == 34u ? output->dtype : inputs[0]->dtype, rank,
+                            dimensions, max_tensor_size, error);
 }
 
 lw_status lw_resolve_shapes(lw_session* session, uint64_t max_tensor_size, lw_error* error) {

@@ -6,6 +6,7 @@ Fixtures are generated in a temporary directory and never enter Git.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -42,6 +43,90 @@ def fixture(nodes=None, initializers=None):
     return model
 
 
+def verify_grid_sample(driver: Path, directory: Path) -> None:
+    grid = np.array([[-1.0, -1.0], [1.0, 1.0], [-1.25, 0.0], [0.25, -0.35],
+                     [0.0, 0.0], [1.25, -0.25], [-2.0, -2.0], [2.5, 1.1]],
+                    dtype=np.float32).reshape(1, 2, 4, 2)
+    integers = ((np.arange(3 * 4 * 8, dtype=np.int64) * 17) % 257) - 128
+    image = (integers.astype(np.float32) / np.float32(127)).reshape(1, 3, 4, 8)
+    for align in (0, 1):
+        node = helper.make_node("GridSample", ["input", "grid"], ["output"],
+                                mode="bilinear", padding_mode="zeros", align_corners=align)
+        graph = helper.make_graph(
+            [node], "grid-sample",
+            [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, 4, 8])],
+            [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 3, 2, 4])],
+            initializer=[onnx.numpy_helper.from_array(grid, "grid")],
+        )
+        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)], ir_version=8)
+        model_path = directory / f"grid-sample-{align}.onnx"
+        output = directory / f"grid-sample-{align}.f32"
+        onnx.save(model, model_path)
+        run([str(driver), str(model_path), "8", str(output), "4"])
+        reference = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        expected = reference.run(None, {"input": image})[0]
+        actual = np.fromfile(output, dtype="<f4").reshape(expected.shape)
+        np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-6)
+
+
+def verify_resize_sizes(driver: Path, directory: Path) -> None:
+    def resize(value: str, sizes: str, output: str):
+        return helper.make_node("Resize", [value, "empty", "empty", sizes], [output],
+                                mode="linear", coordinate_transformation_mode="align_corners")
+
+    def tensor(name: str, values, dtype):
+        return onnx.numpy_helper.from_array(np.array(values, dtype=dtype), name)
+
+    nodes = [resize("input", "fixed", "small"), helper.make_node("Shape", ["input"], ["sizes"]),
+             resize("small", "sizes", "output")]
+    graph = helper.make_graph(
+        nodes, "resize-sizes",
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, "h", "w"])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 3, "h", "w"])],
+        initializer=[tensor("empty", [], np.float32), tensor("fixed", [1, 3, 1, 3], np.int64)],
+    )
+    model_path = directory / "resize-sizes.onnx"
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)], ir_version=8),
+              model_path)
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    reference = ort.InferenceSession(str(model_path), sess_options=options,
+                                     providers=["CPUExecutionProvider"])
+    for height, width in ((4, 8), (7, 11)):
+        integers = ((np.arange(3 * height * width, dtype=np.int64) * 17) % 257) - 128
+        image = (integers.astype(np.float32) / np.float32(127)).reshape(1, 3, height, width)
+        output = directory / f"resize-{height}-{width}.f32"
+        run([str(driver), str(model_path), str(width), str(output), str(height)])
+        expected = reference.run(None, {"input": image})[0]
+        actual = np.fromfile(output, dtype="<f4").reshape(expected.shape)
+        np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=1e-6)
+
+
+def verify_slanet_encoder(driver: Path, model_path: Path, directory: Path) -> list[float]:
+    model = onnx.shape_inference.infer_shapes(onnx.load(model_path))
+    # The decoder captures the sequence produced by this encoder transpose.
+    features = "p2o.pd_op.transpose.0.0"
+    encoder = onnx.utils.Extractor(model).extract_model([model.graph.input[0].name], [features])
+    encoder_path = directory / "slanet-encoder.onnx"
+    onnx.save(encoder, encoder_path)
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.log_severity_level = 3
+    reference = ort.InferenceSession(str(encoder_path), sess_options=options,
+                                     providers=["CPUExecutionProvider"])
+    errors = []
+    for height, width in ((96, 128), (128, 160)):
+        integers = ((np.arange(3 * height * width, dtype=np.int64) * 17) % 257) - 128
+        image = (integers.astype(np.float32) / np.float32(127)).reshape(1, 3, height, width)
+        output = directory / f"slanet-{height}-{width}.f32"
+        run([str(driver), str(encoder_path), str(width), str(output), str(height)])
+        expected = reference.run(None, {model.graph.input[0].name: image})[0]
+        actual = np.fromfile(output, dtype="<f4").reshape(expected.shape)
+        np.testing.assert_allclose(actual, expected, atol=2e-4, rtol=1e-3)
+        errors.append(float(np.max(np.abs(actual - expected))))
+    return errors
+
+
 def rejection_tests(inspect: Path, directory: Path) -> int:
     count = 0
 
@@ -54,6 +139,13 @@ def rejection_tests(inspect: Path, directory: Path) -> int:
 
     base = fixture()
     check("valid", base.SerializeToString(), True)
+    value = helper.make_tensor("embedded", TensorProto.FLOAT, [1], [0.5])
+    constant = helper.make_node("Constant", [], ["bias"], value=value)
+    add = helper.make_node("Add", ["input", "bias"], ["output"])
+    check("tensor-constant", fixture([constant, add]).SerializeToString(), True)
+    check("constant-duplicate-producer", fixture([constant, constant, add]).SerializeToString())
+    add.attribute.append(helper.make_attribute("value", value))
+    check("tensor-attribute-on-add", fixture([constant, add]).SerializeToString())
     for size in (0, 1, 159, 160, len(base.SerializeToString()) - 1):
         check(f"truncated-{size}", base.SerializeToString()[:size])
     check("varint-overflow", b"\x80" * 10 + b"\x00" * 200)
@@ -111,6 +203,42 @@ def rejection_tests(inspect: Path, directory: Path) -> int:
     return count
 
 
+def verify_document_rotation(args: argparse.Namespace, directory: Path) -> list[int]:
+    header, width_height, maximum, pixels = args.sample.read_bytes().split(b"\n", 3)
+    assert header == b"P6" and maximum == b"255"
+    width, height = map(int, width_height.split())
+    page = np.pad(np.frombuffer(pixels, dtype=np.uint8).reshape(height, width, 3),
+                  ((0, 0), (10, 10), (0, 0)), constant_values=255)
+    height, width = page.shape[:2]
+    tiny = args.root / "models/ppocrv6-tiny"
+    model = args.root / "models/extensions/doc_ori/PP-LCNet_x1_0_doc_ori.onnx"
+    results = []
+    for turn in range(4):
+        degrees = turn * 90
+        rotated = np.rot90(page, -turn)
+        h, w = rotated.shape[:2]
+        path = directory / f"document-{degrees}.ppm"
+        path.write_bytes(f"P6\n{w} {h}\n255\n".encode("ascii") + rotated.tobytes())
+        output = run([str(args.ocr_driver), *(str(tiny / name) for name in
+                     ("det.onnx", "cls.onnx", "rec.onnx", "ppocr_keys.txt")),
+                     str(path), "960", str(model)])
+        assert f"document_orientation={degrees} " in output, output
+        assert f"upright={width}x{height}" in output, output
+        assert f"lines=16 image={w}x{h}" in output, output
+        lines = re.findall(r"^\d+ text=(.*?) rec=", output, re.MULTILINE)
+        coords = np.array(re.findall(r"\(([-\d.]+),([-\d.]+)\)", output), dtype=float)
+        assert len(lines) == 16 and coords.shape == (64, 2), output
+        if turn == 0:
+            reference_lines = lines
+            x, y = coords.T
+        expected = ((x, y), (height - 1 - y, x),
+                    (width - 1 - x, height - 1 - y), (y, width - 1 - x))[turn]
+        assert lines == reference_lines, output
+        np.testing.assert_allclose(coords, np.column_stack(expected), rtol=0, atol=0.11)
+        results.append(degrees)
+    return results
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--inspect", type=Path, required=True)
@@ -125,7 +253,65 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lw-onnx-") as temporary:
         directory = Path(temporary)
         report["bounded_cases"] = rejection_tests(args.inspect, directory)
+        verify_grid_sample(args.rec_driver, directory)
+        verify_resize_sizes(args.rec_driver, directory)
+        report["slanet_encoder_max_abs"] = verify_slanet_encoder(
+            args.rec_driver, args.root / "models/extensions/SLANet_plus/inference.onnx", directory)
+        report["document_rotations"] = verify_document_rotation(args, directory)
+        extension_cases = [
+            ("document-orientation", "doc_ori/PP-LCNet_x1_0_doc_ori.onnx", 224, 224),
+            ("table-classification", "PP-LCNet_x1_0_table_cls/inference.onnx", 224, 224),
+            ("seal-detection", "PP-OCRv4_mobile_seal_det/inference.onnx", 320, 320),
+            ("document-unwarping", "UVDoc/inference.onnx", 256, 320),
+        ]
+        for language in ("en", "arabic", "cyrillic", "devanagari", "eslav", "el",
+                         "korean", "latin", "ta", "te", "th"):
+            extension_cases.append(
+                (f"{language}-v5", f"{language}_PP-OCRv5_mobile_rec/inference.onnx", 48, 320)
+            )
+        for variant, name, height, width in extension_cases:
+            model = args.root / "models/extensions" / name
+            output = directory / f"{variant}.f32"
+            run([str(args.rec_driver), str(model), str(width), str(output), str(height)])
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 1
+            reference = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+            integers = ((np.arange(3 * height * width, dtype=np.int64) * 17) % 257) - 128
+            values = (integers.astype(np.float32) / np.float32(127)).reshape(1, 3, height, width)
+            expected = reference.run(None, {reference.get_inputs()[0].name: values})[0]
+            actual = np.fromfile(output, dtype="<f4").reshape(expected.shape)
+            # GridSample magnifies tiny differences in predicted grid coordinates.
+            atol = 1e-3 if variant == "document-unwarping" else 1e-4
+            np.testing.assert_allclose(actual, expected, atol=atol, rtol=1e-3)
+            if height == 48:
+                entries = model.with_name("dict.txt").read_text(encoding="utf-8").splitlines()
+                assert actual.shape[-1] == len(entries) + 2, variant
+            report["models"][variant] = {"shape": list(actual.shape),
+                                         "max_abs": float(np.abs(actual - expected).max())}
         cls = args.root / "models/ppocrv6-tiny/cls.onnx"
+        labeled_lines = {
+            "en": "Hello, OCR 123!",
+            "latin": "Café déjà vu!",
+            "el": "Καλημέρα κόσμε",
+            "eslav": "Добрий день",
+            "cyrillic": "Привет мир",
+            "korean": "안녕하세요 세계",
+            "arabic": "مرحبا بكم في المدينة",
+            "th": "สวัสดีครับ",
+            "devanagari": "भारत सरकार",
+            "ta": "வணக்கம்",
+            "te": "తెలుగు",
+        }
+        for language, expected in labeled_lines.items():
+            fixture_path = args.root / "tests/fixtures" / f"{language}-v5-line.ppm.gz"
+            image = directory / f"{language}.ppm"
+            image.write_bytes(gzip.decompress(fixture_path.read_bytes()))
+            rec = args.root / "models/extensions" / f"{language}_PP-OCRv5_mobile_rec"
+            output = run([str(args.ocr_driver), str(cls.with_name("det.onnx")), str(cls),
+                          str(rec / "inference.onnx"), str(rec / "dict.txt"), str(image), "320"])
+            actual = re.findall(r"^\d+ text=(.*?) rec=", output, re.MULTILINE)
+            assert actual == [expected], (language, expected, actual)
+        report["labeled_language_lines"] = list(labeled_lines)
         report["models"]["cls"] = json.loads(run([str(args.inspect), str(cls)]))
         for variant in ("tiny", "small", "medium"):
             model_dir = args.root / "models" / ("ppocrv6-" + variant)

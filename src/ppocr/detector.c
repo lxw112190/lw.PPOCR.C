@@ -41,6 +41,7 @@ struct lw_detector {
     uint32_t resized_height;
     uint32_t intra_op_thread_count;
     uint32_t reading_order;
+    uint8_t seal_resize;
     lw_session_options session_options;
     lw_detector_info info;
     lw_db_postprocess_workspace postprocess_workspace;
@@ -385,8 +386,8 @@ fail:
     return status;
 }
 
-lw_status lw_detector_create(const char* model_path_utf8, const lw_detector_options* options,
-                             lw_detector** out_detector, lw_error* error) {
+static lw_status detector_create(const char* model_path_utf8, const lw_detector_options* options,
+                                 uint8_t seal_resize, lw_detector** out_detector, lw_error* error) {
     lw_model_options model_options;
     lw_detector* detector = NULL;
     lw_status status;
@@ -404,6 +405,7 @@ lw_status lw_detector_create(const char* model_path_utf8, const lw_detector_opti
     }
     detector->intra_op_thread_count = 1u;
     detector->reading_order = LW_READING_ORDER_HORIZONTAL_LTR;
+    detector->seal_resize = seal_resize;
 #if defined(LW_EXPERIMENTAL_AVX2_FAST_PATH)
     /* Promoted default: the sharded NHWC backend is on; failures inside
      * compiled setup fall back to the canonical executor. */
@@ -437,6 +439,22 @@ lw_status lw_detector_create(const char* model_path_utf8, const lw_detector_opti
 fail:
     lw_detector_free(detector);
     return status;
+}
+
+lw_status lw_detector_create(const char* model_path_utf8, const lw_detector_options* options,
+                             lw_detector** out_detector, lw_error* error) {
+    return detector_create(model_path_utf8, options, 0u, out_detector, error);
+}
+
+lw_status lw_seal_detector_create(const char* model_path_utf8, lw_detector** out_detector,
+                                  lw_error* error) {
+    lw_detector_options options;
+    lw_detector_options_init(&options);
+    options.limit_side_length = 736u;
+    options.bitmap_threshold = 0.2f;
+    options.box_threshold = 0.6f;
+    options.unclip_ratio = 0.5f;
+    return detector_create(model_path_utf8, &options, 1u, out_detector, error);
 }
 
 void lw_detector_set_intra_op_thread_count(lw_detector* detector, uint32_t thread_count) {
@@ -502,7 +520,8 @@ lw_status lw_detector_get_reading_order(const lw_detector* detector, uint32_t* r
 static lw_status detector_detect_bgr_u8_impl(
     lw_detector* detector, const uint8_t* source, uint64_t source_byte_count, uint32_t source_width,
     uint32_t source_height, uint32_t source_stride, lw_detection_box* boxes, uint32_t box_capacity,
-    lw_detection_result* result, lw_pipeline_component_profile* profile, lw_error* error) {
+    lw_detection_result* result, lw_pipeline_component_profile* profile, lw_error* error,
+    lw_seal_polygon_callback callback, void* context) {
     uint64_t source_pixels;
     uint32_t resized_width;
     uint32_t resized_height;
@@ -532,8 +551,28 @@ static lw_status detector_detect_bgr_u8_impl(
         return LW_STATUS_MEMORY_LIMIT;
     }
     started = lw_pipeline_profile_now(profile);
-    status = lw_det_compute_size(source_width, source_height, detector->info.limit_side_length,
-                                 &resized_width, &resized_height, &width_ratio, &height_ratio);
+    if (detector->seal_resize != 0u) {
+        /* Paddle's resize_long scales both directions and rounds each side
+         * upward to the network's stride of 128. */
+        uint32_t width = source_width;
+        uint32_t height = source_height;
+        uint32_t longest;
+        if ((uint64_t)width + height < 64u) {
+            width = width < 32u ? 32u : width;
+            height = height < 32u ? 32u : height;
+        }
+        longest = width > height ? width : height;
+        resized_width = ((uint32_t)((uint64_t)width * detector->info.limit_side_length / longest) + 127u) / 128u * 128u;
+        resized_height = ((uint32_t)((uint64_t)height * detector->info.limit_side_length / longest) + 127u) / 128u * 128u;
+        if (resized_width == 0u) resized_width = 128u;
+        if (resized_height == 0u) resized_height = 128u;
+        width_ratio = (float)((double)resized_width / source_width);
+        height_ratio = (float)((double)resized_height / source_height);
+        status = LW_STATUS_OK;
+    } else {
+        status = lw_det_compute_size(source_width, source_height, detector->info.limit_side_length,
+                                     &resized_width, &resized_height, &width_ratio, &height_ratio);
+    }
     if (status != LW_STATUS_OK) {
         lw_set_error(error, status, "unable to compute detector input size");
         return status;
@@ -559,7 +598,6 @@ static lw_status detector_detect_bgr_u8_impl(
         }
     }
 #endif
-#if defined(LW_EXPERIMENTAL_DET_FIXED_POINT_RESIZE)
     {
         const uint8_t* preprocess_source = source;
         uint32_t preprocess_width = source_width;
@@ -569,11 +607,21 @@ static lw_status detector_detect_bgr_u8_impl(
         /* Tiny-image pad: sources with w+h < 64 are zero-padded to a 32x32
          * buffer before resize (reference behavior). The ratios stay based on
          * the original dimensions, so the postprocess mapping is unaffected. */
-        if (source_width + source_height < 64u) {
+        if (
+#if !defined(LW_EXPERIMENTAL_DET_FIXED_POINT_RESIZE)
+            detector->seal_resize != 0u &&
+#endif
+            (uint64_t)source_width + source_height < 64u) {
             uint32_t padded_width = source_width > 32u ? source_width : 32u;
             uint32_t padded_height = source_height > 32u ? source_height : 32u;
             uint64_t padded_bytes = (uint64_t)padded_width * padded_height * 3u;
+            uint32_t row_bytes = source_width * 3u;
             uint32_t y;
+            if (source_stride < row_bytes ||
+                source_byte_count < (uint64_t)(source_height - 1u) * source_stride + row_bytes) {
+                lw_set_error(error, LW_STATUS_INVALID_SHAPE, "BGR source layout is invalid");
+                return LW_STATUS_INVALID_SHAPE;
+            }
             if (detector->padded_width != padded_width ||
                 detector->padded_height != padded_height) {
                 uint8_t* padded = (uint8_t*)realloc(detector->padded_source, (size_t)padded_bytes);
@@ -598,6 +646,7 @@ static lw_status detector_detect_bgr_u8_impl(
             preprocess_stride = padded_width * 3u;
             preprocess_byte_count = padded_bytes;
         }
+#if defined(LW_EXPERIMENTAL_DET_FIXED_POINT_RESIZE)
 #if defined(LW_EXPERIMENTAL_AVX2_FAST_PATH)
         if (detector->x64_program != NULL && detector->x64_program->direct_nhwc != 0u) {
             status = lw_det_preprocess_bgr_u8_fixed_nhwc(
@@ -612,12 +661,13 @@ static lw_status detector_detect_bgr_u8_impl(
             preprocess_stride, resized_width, resized_height, input,
             detector->input_element_count, &detector->preprocess_workspace,
             detector->session->thread_pool, detector->intra_op_thread_count);
-    }
 #else
-    status = lw_det_preprocess_bgr_u8(source, source_byte_count, source_width, source_height,
-                                      source_stride, resized_width, resized_height, input,
-                                      detector->input_element_count);
+        status = lw_det_preprocess_bgr_u8(preprocess_source, preprocess_byte_count,
+                                          preprocess_width, preprocess_height, preprocess_stride,
+                                          resized_width, resized_height, input,
+                                          detector->input_element_count);
 #endif
+    }
     if (status != LW_STATUS_OK) {
         lw_set_error(error, status, "BGR source layout is invalid");
         (void)lw_abi_copy_output_prefix(result, result_size, &output, sizeof(output));
@@ -670,12 +720,19 @@ static lw_status detector_detect_bgr_u8_impl(
                               detector->probability_element_count);
 #endif
     started = lw_pipeline_profile_now(profile);
-    status = lw_db_postprocess_f32_ws(detector->probabilities, resized_width, resized_height,
+    if (callback != NULL) {
+        status = lw_db_postprocess_seal_f32_ws(
+            detector->probabilities, resized_width, resized_height, detector->info.bitmap_threshold,
+            detector->info.box_threshold, detector->info.unclip_ratio, detector->info.max_candidates,
+            source_width, source_height, callback, context, &box_count, &detector->postprocess_workspace);
+    } else {
+        status = lw_db_postprocess_f32_ws(detector->probabilities, resized_width, resized_height,
                                       detector->info.bitmap_threshold, detector->info.box_threshold,
                                       detector->info.unclip_ratio, detector->info.use_dilation,
                                       detector->info.max_candidates, source_width, source_height,
                                       width_ratio, height_ratio, boxes, box_capacity, &box_count,
                                       &detector->postprocess_workspace, profile);
+    }
     lw_pipeline_profile_add_elapsed(profile == NULL ? NULL : &profile->postprocess_nanoseconds,
                                     started, profile);
     output.box_count = box_count;
@@ -683,7 +740,8 @@ static lw_status detector_detect_bgr_u8_impl(
     (void)lw_abi_copy_output_prefix(result, result_size, &output, sizeof(output));
     if (status != LW_STATUS_OK) {
         lw_set_error(error, status,
-                     status == LW_STATUS_OUT_OF_BOUNDS ? "box buffer capacity is insufficient"
+                     status == LW_STATUS_OUT_OF_BOUNDS && callback == NULL
+                         ? "box buffer capacity is insufficient"
                                                        : "detector postprocessing failed");
         return status;
     }
@@ -706,7 +764,20 @@ lw_status lw_detector_detect_bgr_u8(lw_detector* detector, const uint8_t* source
                                     lw_detection_result* result, lw_error* error) {
     return detector_detect_bgr_u8_impl(detector, source, source_byte_count, source_width,
                                        source_height, source_stride, boxes, box_capacity, result,
-                                       NULL, error);
+                                       NULL, error, NULL, NULL);
+}
+
+lw_status lw_seal_detector_detect_bgr_u8(
+    lw_detector* detector, const uint8_t* source, uint64_t source_byte_count,
+    uint32_t source_width, uint32_t source_height, uint32_t source_stride,
+    lw_seal_polygon_callback callback, void* context, lw_detection_result* result, lw_error* error) {
+    if (detector == NULL || detector->seal_resize == 0u || callback == NULL) {
+        lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "seal detector and polygon callback are required");
+        return LW_STATUS_INVALID_ARGUMENT;
+    }
+    return detector_detect_bgr_u8_impl(detector, source, source_byte_count, source_width,
+                                       source_height, source_stride, NULL, 0u, result,
+                                       NULL, error, callback, context);
 }
 
 lw_status lw_detector_detect_bgr_u8_profiled(
@@ -721,5 +792,5 @@ lw_status lw_detector_detect_bgr_u8_profiled(
     }
     return detector_detect_bgr_u8_impl(detector, source, source_byte_count, source_width,
                                        source_height, source_stride, boxes, box_capacity, result,
-                                       profile, error);
+                                       profile, error, NULL, NULL);
 }

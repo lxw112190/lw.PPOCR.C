@@ -6,6 +6,7 @@
 #include "lw_infer.h"
 #include "reading_order.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct lw_pipeline_component_profile lw_pipeline_component_profile;
@@ -55,7 +56,7 @@ lw_status lw_db_postprocess_f32(const float* prediction, uint32_t map_width, uin
                                 uint32_t* box_count);
 
 typedef struct det_contour_row det_contour_row;
-typedef struct det_point det_point;
+typedef lw_polygon_point det_point;
 
 /* The detector owns this scratch and reuses its capacity between images. */
 typedef struct lw_db_postprocess_workspace {
@@ -71,6 +72,10 @@ typedef struct lw_db_postprocess_workspace {
     int64_t* unclip_pts;
     double* unclip_normals;
     det_point* unclip_result;
+    det_point* polygon_contour;
+    uint32_t polygon_contour_capacity;
+    uint8_t* polygon_mask;
+    size_t polygon_mask_capacity;
     float* score_thresholds;
     int32_t* score_hit_low;
     int32_t* score_hit_high;
@@ -91,6 +96,12 @@ lw_status lw_db_postprocess_f32_ws(
     uint32_t source_height, float width_ratio, float height_ratio,
     lw_detection_box* boxes, uint32_t box_capacity, uint32_t* box_count,
     lw_db_postprocess_workspace* workspace, lw_pipeline_component_profile* profile);
+
+lw_status lw_db_postprocess_seal_f32_ws(
+    const float* prediction, uint32_t map_width, uint32_t map_height,
+    float bitmap_threshold, float box_threshold, float unclip_ratio, uint32_t max_candidates,
+    uint32_t source_width, uint32_t source_height, lw_seal_polygon_callback callback,
+    void* context, uint32_t* result_count, lw_db_postprocess_workspace* workspace);
 
 void lw_db_postprocess_workspace_free(lw_db_postprocess_workspace* workspace);
 

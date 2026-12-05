@@ -433,6 +433,14 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
                 "${LW_PPOCR_C_DET_DEMO_PPM}")
     set_tests_properties(c_demo_detection PROPERTIES TIMEOUT 300)
 
+    set(seal_det_model "${PROJECT_SOURCE_DIR}/models/extensions/PP-OCRv4_mobile_seal_det/inference.onnx")
+    if(EXISTS "${seal_det_model}")
+        add_test(NAME c_demo_seal_detection
+            COMMAND lw-detect-ppm "${seal_det_model}" "${LW_PPOCR_C_DET_DEMO_PPM}" --seal)
+        set_tests_properties(c_demo_seal_detection PROPERTIES TIMEOUT 300
+            PASS_REGULAR_EXPRESSION "image=500x500 resized=768x768")
+    endif()
+
     add_test(
         NAME c_demo_full_ocr
         COMMAND lw-ocr-ppm
@@ -751,6 +759,54 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
             --report "${CMAKE_CURRENT_BINARY_DIR}/onnx-import-report.json")
     set_tests_properties(native_onnx_import PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 600)
+    option(LW_TEST_DOCUMENT_LAYOUT "Run the PP-DocLayoutV3 reference test (requires its Git LFS model)" OFF)
+    set(LW_TEST_LAYOUT_SAMPLE "" CACHE FILEPATH "Pinned DocLayoutV3 upstream page")
+    if(LW_TEST_DOCUMENT_LAYOUT)
+        set(LW_LAYOUT_UPSTREAM_ARGS)
+        if(LW_TEST_LAYOUT_SAMPLE)
+            list(APPEND LW_LAYOUT_UPSTREAM_ARGS --upstream-sample "${LW_TEST_LAYOUT_SAMPLE}"
+                --driver "$<TARGET_FILE:lw-detect-ppm>")
+        endif()
+        add_test(NAME document_layout_reference
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_document_layout_reference.py"
+                --library "$<TARGET_FILE:lw_ppocr_c_shared>"
+                --model "${CMAKE_CURRENT_SOURCE_DIR}/models/extensions/PP-DocLayoutV3/inference.onnx"
+                --sample "${CMAKE_CURRENT_SOURCE_DIR}/models/ppocrv6-tiny/sample.jpg"
+                ${LW_LAYOUT_UPSTREAM_ARGS})
+        set_tests_properties(document_layout_reference PROPERTIES TIMEOUT 300)
+    endif()
+    set(LW_TEST_SEAL_SAMPLE "" CACHE FILEPATH "Pinned PNG for the end-to-end seal recognition test")
+    if(LW_TEST_SEAL_SAMPLE)
+        add_test(NAME seal_recognition_reference
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_seal_recognition_reference.py"
+                --driver "$<TARGET_FILE:lw-detect-ppm>"
+                --sample "${LW_TEST_SEAL_SAMPLE}")
+        set_tests_properties(seal_recognition_reference PROPERTIES TIMEOUT 150)
+    endif()
+    set(LW_TEST_UNWARP_SAMPLE "" CACHE FILEPATH "Pinned JPEG for the UVDoc reference test")
+    if(LW_TEST_UNWARP_SAMPLE)
+        add_test(NAME document_unwarping_reference
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_document_unwarping_reference.py"
+                --library "$<TARGET_FILE:lw_ppocr_c_shared>"
+                --model "${CMAKE_CURRENT_SOURCE_DIR}/models/extensions/UVDoc/inference.onnx"
+                --sample "${LW_TEST_UNWARP_SAMPLE}")
+        set_tests_properties(document_unwarping_reference PROPERTIES TIMEOUT 150)
+    endif()
+    set(LW_TEST_TABLE_SAMPLES "" CACHE PATH "Directory of pinned SLANet_plus table samples")
+    if(LW_TEST_TABLE_SAMPLES)
+        add_test(NAME table_structure_reference
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_table_structure_reference.py"
+                --library "$<TARGET_FILE:lw_ppocr_c_shared>"
+                --model "${CMAKE_CURRENT_SOURCE_DIR}/models/extensions/SLANet_plus/inference.onnx"
+                --classifier "${CMAKE_CURRENT_SOURCE_DIR}/models/extensions/PP-LCNet_x1_0_table_cls/inference.onnx"
+                --samples "${LW_TEST_TABLE_SAMPLES}"
+                --ocr-driver "$<TARGET_FILE:lw-ocr-ppm>"
+                --ocr-models "${CMAKE_CURRENT_SOURCE_DIR}/models/ppocrv6-tiny")
+        set_tests_properties(table_structure_reference PROPERTIES TIMEOUT 150)
+    endif()
     add_test(NAME deployment_model_formats
         COMMAND "${Python3_EXECUTABLE}" -m unittest -v tests.test_deployment_model_formats)
     set_tests_properties(deployment_model_formats PROPERTIES
@@ -823,6 +879,8 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
                 --driver "$<TARGET_FILE:det-pipeline-driver>"
                 --model "${LW_PPOCR_C_DET_LWM}"
                 --sample "${CMAKE_CURRENT_SOURCE_DIR}/models/ppocrv6-tiny/sample.jpg")
+    add_test(NAME det_polygon_geometry COMMAND det-pipeline-driver polygon)
+    add_test(NAME det_polygon_contour COMMAND det-pipeline-driver contour)
     set_tests_properties(det_pipeline_reference PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         TIMEOUT 900)

@@ -1,0 +1,201 @@
+{
+  "tools": {
+    "onnx": "1.22.0",
+    "onnxruntime": "1.21.0",
+    "numpy": "2.4.3",
+    "pyyaml": "6.0.2"
+  },
+  "source": {
+    "repository": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx",
+    "revision": "46bbdf188bb0a772c08aed74882ce7e51a8f1ea6",
+    "files": {
+      "inference.onnx": {
+        "sha256": "45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba",
+        "bytes": 130502049
+      },
+      "inference.yml": {
+        "sha256": "506fcfac13b3b546ae40d7886b44126420f392adb694e3f8bb6a6286a1f90fdc",
+        "bytes": 1482
+      }
+    },
+    "processing": "none: inference.onnx is the official export, byte for byte"
+  },
+  "model": {
+    "name": "PP-DocLayoutV3",
+    "kind": "layout",
+    "ir_version": 8,
+    "opset": {
+      "ai.onnx": 17
+    },
+    "nodes": 2818,
+    "inputs": [
+      {
+        "name": "im_shape",
+        "shape": [
+          "DynamicDimension.0",
+          2
+        ]
+      },
+      {
+        "name": "image",
+        "shape": [
+          "DynamicDimension.1",
+          3,
+          800,
+          800
+        ]
+      },
+      {
+        "name": "scale_factor",
+        "shape": [
+          "DynamicDimension.2",
+          2
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          "DynamicDimension.3",
+          7
+        ]
+      },
+      {
+        "name": "fetch_name_1",
+        "shape": [
+          "DynamicDimension.4"
+        ]
+      },
+      {
+        "name": "fetch_name_2",
+        "shape": [
+          "DynamicDimension.5",
+          200,
+          200
+        ]
+      }
+    ],
+    "operators": {
+      "Identity": 935,
+      "Add": 263,
+      "Reshape": 203,
+      "Concat": 148,
+      "MatMul": 123,
+      "Mul": 120,
+      "Conv": 118,
+      "Unsqueeze": 118,
+      "Slice": 113,
+      "BatchNormalization": 105,
+      "Transpose": 90,
+      "Shape": 83,
+      "Relu": 81,
+      "Cast": 69,
+      "Squeeze": 44,
+      "Sigmoid": 41,
+      "LayerNormalization": 23,
+      "Clip": 21,
+      "GridSample": 18,
+      "Softmax": 13,
+      "Div": 11,
+      "Expand": 9,
+      "Split": 9,
+      "Resize": 8,
+      "Log": 7,
+      "ReduceSum": 7,
+      "ReduceMax": 4,
+      "Tile": 4,
+      "GatherND": 4,
+      "Sub": 4,
+      "Where": 3,
+      "TopK": 3,
+      "Range": 3,
+      "Greater": 2,
+      "ReduceMin": 2,
+      "Floor": 2,
+      "Max": 2,
+      "MaxPool": 1,
+      "Erf": 1,
+      "Einsum": 1,
+      "ScatterND": 1,
+      "Mod": 1
+    }
+  },
+  "labels": [
+    "abstract",
+    "algorithm",
+    "aside_text",
+    "chart",
+    "content",
+    "display_formula",
+    "doc_title",
+    "figure_title",
+    "footer",
+    "footer_image",
+    "footnote",
+    "formula_number",
+    "header",
+    "header_image",
+    "image",
+    "inline_formula",
+    "number",
+    "paragraph_title",
+    "reference",
+    "reference_content",
+    "seal",
+    "table",
+    "text",
+    "vertical_text",
+    "vision_footnote"
+  ],
+  "dictionary": null,
+  "onnxruntime_smoke": {
+    "graph_optimization": "disabled",
+    "seed": 137,
+    "inputs": {
+      "image": [
+        1,
+        3,
+        800,
+        800
+      ],
+      "im_shape": [
+        1,
+        2
+      ],
+      "scale_factor": [
+        1,
+        2
+      ]
+    },
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          300,
+          7
+        ],
+        "dtype": "float32",
+        "min": -65.11614227294922,
+        "max": 818.2815551757812,
+        "mean": 276.56732177734375
+      },
+      {
+        "name": "fetch_name_1",
+        "shape": [
+          1
+        ],
+        "dtype": "int32"
+      },
+      {
+        "name": "fetch_name_2",
+        "shape": [
+          300,
+          200,
+          200
+        ],
+        "dtype": "int32"
+      }
+    ]
+  }
+}

@@ -16,7 +16,8 @@ typedef enum lw_scalar_binary_op {
     LW_SCALAR_BINARY_MUL = 2,
     LW_SCALAR_BINARY_DIV = 3,
     LW_SCALAR_BINARY_SUB = 4,
-    LW_SCALAR_BINARY_POW = 5
+    LW_SCALAR_BINARY_POW = 5,
+    LW_SCALAR_BINARY_PRELU = 6
 } lw_scalar_binary_op;
 
 void lw_scalar_binary_contiguous_f32(lw_scalar_binary_op operation, const float* left,
@@ -63,6 +64,19 @@ lw_status lw_scalar_concat_f32(const float* const* inputs, uint32_t input_count,
                                const uint32_t* input_ranks, const int32_t* const* input_dimensions,
                                float* output, uint32_t output_rank,
                                const int32_t* output_dimensions, int32_t axis);
+lw_status lw_scalar_pad_reflect_f32(const float* input, float* output, uint32_t rank,
+                                    const int32_t* source, const int32_t* target,
+                                    const int32_t* padding);
+void lw_scalar_resize_align_corners_f32(const float* input, float* output,
+                                        const int32_t* source, const int32_t* target,
+                                        uint32_t half_pixel);
+void lw_scalar_grid_sample_zeros_f32(const float* input, const float* grid, float* output,
+                                     const int32_t* input_dims, const int32_t* output_dims,
+                                     uint32_t align_corners);
+/* Sorted TopK with ascending source indices as the tie breaker. */
+lw_status lw_scalar_topk_f32(const float* input, float* values, int64_t* indices,
+                             uint64_t outer, uint32_t axis_length, uint64_t inner,
+                             uint32_t k, uint32_t largest);
 lw_status lw_scalar_resize_nearest_f32(const float* input, float* output, uint32_t rank,
                                        const int32_t* input_dimensions,
                                        const int32_t* output_dimensions, const float* scales);

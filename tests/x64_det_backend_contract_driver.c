@@ -272,6 +272,7 @@ static int check_per_tensor_parity(const lw_x64_det_program* nchw_program,
                     uint64_t elements = value->bytes / sizeof(float);
                     uint64_t element;
                     double max_abs = 0.0;
+                    int mismatch = 0;
                     if (value->layout == LW_X64_DET_LAYOUT_NHWC) {
                         converted = (float*)malloc((size_t)value->bytes);
                         if (converted == NULL) {
@@ -288,14 +289,13 @@ static int check_per_tensor_parity(const lw_x64_det_program* nchw_program,
                     for (element = 0u; element < elements; ++element) {
                         double diff = fabs((double)snapshots[tensor_index][element] -
                                            (double)source[element]);
+                        double tolerance = 1.0e-3 +
+                            1.0e-5 * fabs((double)snapshots[tensor_index][element]);
                         if (diff > max_abs) max_abs = diff;
+                        if (diff > tolerance) mismatch = 1;
                     }
-                    free(converted);
-                    /* The NHWC arm accumulates in FMA while the NCHW arm uses
-                     * non-FMA kernels; 1e-3 tolerates that noise while staying
-                     * four orders of magnitude below real divergence (which
-                     * showed up at O(1)-O(100)). */
-                    if (max_abs > 1.0e-3) {
+                    /* FMA rounding also scales with the intermediate magnitude. */
+                    if (mismatch) {
                         uint64_t mismatch_element;
                         uint64_t printed = 0u;
                         fprintf(stderr, "%sarm divergence: tensor %u (node %u, op %u, kind %u) max_abs %.9g\n",
@@ -305,7 +305,9 @@ static int check_per_tensor_parity(const lw_x64_det_program* nchw_program,
                              ++mismatch_element) {
                             double diff = fabs((double)snapshots[tensor_index][mismatch_element] -
                                                (double)source[mismatch_element]);
-                            if (diff > 1.0e-3) {
+                            double tolerance = 1.0e-3 +
+                                1.0e-5 * fabs((double)snapshots[tensor_index][mismatch_element]);
+                            if (diff > tolerance) {
                                 fprintf(stderr, "  at %llu: nchw %.9g nhwc %.9g\n",
                                         (unsigned long long)mismatch_element,
                                         snapshots[tensor_index][mismatch_element],
@@ -313,9 +315,11 @@ static int check_per_tensor_parity(const lw_x64_det_program* nchw_program,
                                 ++printed;
                             }
                         }
+                        free(converted);
                         result = 0;
                         goto done;
                     }
+                    free(converted);
                 }
             }
         }

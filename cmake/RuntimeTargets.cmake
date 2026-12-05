@@ -12,6 +12,11 @@ set(LW_PPOCR_C_SOURCES
     src/kernels/scalar_reduction.c
     src/kernels/scalar_softmax.c
     src/ppocr/classifier.c
+    src/ppocr/document_orientation.c
+    src/ppocr/document_unwarping.c
+    src/ppocr/document_layout.c
+    src/ppocr/slanet_decoder.c
+    src/ppocr/table_structure.c
     src/ppocr/cls_preprocess.c
     src/ppocr/ctc_decode.c
     src/ppocr/crop.c

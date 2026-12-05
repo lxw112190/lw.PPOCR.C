@@ -17,6 +17,7 @@
 #include "simd_kernels.h"
 #include "operator_internal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -106,6 +107,12 @@ static const float* tensor_input_data(const lw_session* session, uint32_t tensor
     const lw_model* model = session->model;
     if (tensor_index == graph_input_index) {
         return graph_input;
+    }
+    if (session->bound_graph_inputs != NULL && (tensor->flags & LWM_V0_TENSOR_FLAG_INPUT) != 0u) {
+        uint32_t i;
+        for (i = 0u; i < model->info.input_count; ++i)
+            if (tensor_index == lwm_read_u32(model->bytes + (size_t)model->input_offset + i * 4u))
+                return session->bound_graph_inputs[i];
     }
     if ((tensor->flags & LWM_V0_TENSOR_FLAG_CONSTANT) != 0u) {
         /* Constant payloads are zero-copy views into immutable model bytes. */
@@ -513,6 +520,7 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
     const uint64_t param_offset = lwm_read_u64(node + 56);
     const uint8_t* params = param_offset == 0u ? NULL : model->bytes + (size_t)param_offset;
     const lw_runtime_tensor* input_tensors[LWM_V0_MAX_NODE_INPUTS];
+    int integer_reduction = (op == LW_OP_REDUCE_MAX || op == LW_OP_REDUCE_MIN);
     const float* inputs[LWM_V0_MAX_NODE_INPUTS];
     lw_runtime_tensor* output_tensor;
     float* output;
@@ -521,6 +529,228 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
     lw_packed_conv1x1_kernel_fn bound_kernel = NULL;
     lw_packed_conv3x3_kernel_fn bound_conv3x3_kernel = NULL;
 
+    if (op == LW_OP_TILE || op == LW_OP_SQUEEZE || op == LW_OP_UNSQUEEZE || op == LW_OP_RESHAPE ||
+        op == LW_OP_TRANSPOSE) {
+        const lw_runtime_tensor* source;
+        const uint8_t* data;
+        uint8_t* result;
+        uint32_t source_index;
+        if (input_count == 0u || output_count != 1u) return LW_STATUS_INVALID_SHAPE;
+        source_index = lwm_read_u32(node + 8u);
+        source = &session->tensors[source_index];
+        if (op == LW_OP_TILE || source->dtype != LW_DTYPE_F32) {
+            index = lwm_read_u32(node + 40u);
+            output_tensor = &session->tensors[index];
+            data = (const uint8_t*)(const void*)tensor_input_data(session, source_index, graph_input_index, graph_input);
+            result = (uint8_t*)(void*)tensor_output_data(session, index);
+            if (data == NULL || result == NULL || source->dtype != output_tensor->dtype)
+                return LW_STATUS_INVALID_SHAPE;
+            if (op == LW_OP_TILE) {
+                uint32_t item_size = source->dtype == LW_DTYPE_I64 ? 8u : source->dtype == LW_DTYPE_U8 ? 1u : 4u;
+                uint64_t i, count = output_tensor->byte_size / item_size;
+                for (i = 0u; i < count; ++i) {
+                    uint64_t remaining = i, offset = 0u, stride = 1u;
+                    uint32_t axis = source->rank;
+                    while (axis != 0u) {
+                        uint32_t repeat_dim = (uint32_t)output_tensor->dimensions[--axis];
+                        uint32_t input_dim = (uint32_t)source->dimensions[axis];
+                        offset += (remaining % repeat_dim % input_dim) * stride;
+                        remaining /= repeat_dim;
+                        stride *= input_dim;
+                    }
+                    memcpy(result + i * item_size, data + offset * item_size, item_size);
+                }
+            } else if (op == LW_OP_TRANSPOSE) {
+                uint32_t item_size = source->dtype == LW_DTYPE_I64 ? 8u : source->dtype == LW_DTYPE_U8 ? 1u : 4u;
+                uint64_t strides[LW_MAX_DIMS], stride = 1u, i;
+                uint32_t axis = source->rank;
+                uint32_t axes = lwm_read_u16(params + 2u);
+                while (axis != 0u) {
+                    --axis;
+                    strides[axis] = stride;
+                    stride *= (uint32_t)source->dimensions[axis];
+                }
+                for (i = 0u; i < stride; ++i) {
+                    uint64_t remaining = i, offset = 0u;
+                    axis = source->rank;
+                    while (axis != 0u) {
+                        uint32_t dim = (uint32_t)output_tensor->dimensions[--axis];
+                        uint32_t from = axes == 0u ? source->rank - 1u - axis :
+                                        lwm_read_u32(params + 4u + axis * 4u);
+                        offset += (remaining % dim) * strides[from];
+                        remaining /= dim;
+                    }
+                    memcpy(result + i * item_size, data + offset * item_size, item_size);
+                }
+            } else {
+                if (input_count != 1u || source->byte_size != output_tensor->byte_size)
+                    return LW_STATUS_INVALID_SHAPE;
+                memmove(result, data, (size_t)source->byte_size);
+            }
+            return LW_STATUS_OK;
+        }
+    }
+    if (op == LW_OP_CONCAT) {
+        index = lwm_read_u32(node + 40u);
+        output_tensor = &session->tensors[index];
+        if (output_tensor->dtype != LW_DTYPE_F32) {
+            uint32_t k, rank = output_tensor->rank;
+            int32_t axis = lwm_read_i32(params + 4u);
+            uint64_t outer = 1u, group, written = 0u;
+            uint8_t* destination = (uint8_t*)(void*)tensor_output_data(session, index);
+            if (axis < 0) axis += (int32_t)rank;
+            if (destination == NULL || axis < 0 || (uint32_t)axis >= rank)
+                return LW_STATUS_INVALID_SHAPE;
+            for (k = 0u; k < (uint32_t)axis; ++k)
+                outer *= (uint32_t)output_tensor->dimensions[k];
+            for (k = 0u; k < input_count; ++k) {
+                uint32_t source_index = lwm_read_u32(node + 8u + k * 4u);
+                input_tensors[k] = &session->tensors[source_index];
+                inputs[k] = tensor_input_data(session, source_index, graph_input_index, graph_input);
+                if (inputs[k] == NULL) return LW_STATUS_INVALID_SHAPE;
+            }
+            for (group = 0u; group < outer; ++group) {
+                for (k = 0u; k < input_count; ++k) {
+                    uint64_t size = input_tensors[k]->byte_size / outer;
+                    const uint8_t* source = (const uint8_t*)(const void*)inputs[k];
+                    memcpy(destination + written, source + group * size, (size_t)size);
+                    written += size;
+                }
+            }
+            return LW_STATUS_OK;
+        }
+    }
+    if (op == LW_OP_SCATTER_ND) {
+        const lw_runtime_tensor* source;
+        const lw_runtime_tensor* layout;
+        const uint8_t* data;
+        const uint8_t* updates;
+        const int64_t* indices;
+        uint8_t* result;
+        uint32_t source_index, index_index, update_index, tuple, axis;
+        uint64_t row, rows, slice_bytes;
+        if (input_count != 3u || output_count != 1u) return LW_STATUS_INVALID_SHAPE;
+        source_index = lwm_read_u32(node + 8u);
+        index_index = lwm_read_u32(node + 12u);
+        update_index = lwm_read_u32(node + 16u);
+        source = &session->tensors[source_index];
+        layout = &session->tensors[index_index];
+        data = (const uint8_t*)(const void*)tensor_input_data(session, source_index, graph_input_index, graph_input);
+        indices = (const int64_t*)(const void*)tensor_input_data(session, index_index, graph_input_index, graph_input);
+        updates = (const uint8_t*)(const void*)tensor_input_data(session, update_index, graph_input_index, graph_input);
+        result = (uint8_t*)(void*)tensor_output_data(session, lwm_read_u32(node + 40u));
+        if (data == NULL || indices == NULL || updates == NULL || result == NULL)
+            return LW_STATUS_INVALID_SHAPE;
+        tuple = (uint32_t)layout->dimensions[layout->rank - 1u];
+        rows = layout->byte_size / (sizeof(*indices) * tuple);
+        slice_bytes = session->tensors[update_index].byte_size / rows;
+        memcpy(result, data, (size_t)source->byte_size);
+        for (row = 0u; row < rows; ++row) {
+            uint64_t offset = 0u;
+            for (axis = 0u; axis < tuple; ++axis) {
+                int64_t dim = source->dimensions[axis];
+                int64_t coordinate = indices[row * tuple + axis];
+                if (coordinate < 0) coordinate += dim;
+                if (coordinate < 0 || coordinate >= dim) return LW_STATUS_OUT_OF_BOUNDS;
+                offset = offset * (uint64_t)dim + (uint64_t)coordinate;
+            }
+            memcpy(result + offset * slice_bytes, updates + row * slice_bytes, (size_t)slice_bytes);
+        }
+        return LW_STATUS_OK;
+    }
+    if (op == LW_OP_GATHER_ND) {
+        const lw_runtime_tensor* data_tensor;
+        const lw_runtime_tensor* index_tensor;
+        const uint8_t* data;
+        const int64_t* indices;
+        uint32_t data_index, index_index, batch, tuple, axis, item_size;
+        uint64_t row, row_count, rows_per_batch = 1u, items_per_batch = 1u, slice_items = 1u;
+        if (input_count != 2u || output_count != 1u) return LW_STATUS_INVALID_SHAPE;
+        data_index = lwm_read_u32(node + 8u);
+        index_index = lwm_read_u32(node + 12u);
+        data_tensor = &session->tensors[data_index];
+        index_tensor = &session->tensors[index_index];
+        data = (const uint8_t*)(const void*)tensor_input_data(session, data_index, graph_input_index, graph_input);
+        indices = (const int64_t*)(const void*)tensor_input_data(session, index_index, graph_input_index, graph_input);
+        output = tensor_output_data(session, lwm_read_u32(node + 40u));
+        if (data == NULL || indices == NULL || output == NULL) return LW_STATUS_INVALID_SHAPE;
+        batch = lwm_read_u32(params + 4u);
+        tuple = (uint32_t)index_tensor->dimensions[index_tensor->rank - 1u];
+        for (axis = batch; axis + 1u < index_tensor->rank; ++axis)
+            rows_per_batch *= (uint32_t)index_tensor->dimensions[axis];
+        for (axis = batch; axis < data_tensor->rank; ++axis) {
+            items_per_batch *= (uint32_t)data_tensor->dimensions[axis];
+            if (axis >= batch + tuple) slice_items *= (uint32_t)data_tensor->dimensions[axis];
+        }
+        item_size = data_tensor->dtype == LW_DTYPE_I64 ? 8u : data_tensor->dtype == LW_DTYPE_U8 ? 1u : 4u;
+        row_count = index_tensor->byte_size / (sizeof(*indices) * tuple);
+        for (row = 0u; row < row_count; ++row) {
+            uint64_t offset = 0u;
+            for (axis = 0u; axis < tuple; ++axis) {
+                int64_t dim = data_tensor->dimensions[batch + axis];
+                int64_t coordinate = indices[row * tuple + axis];
+                if (coordinate < 0) coordinate += dim;
+                if (coordinate < 0 || coordinate >= dim) return LW_STATUS_OUT_OF_BOUNDS;
+                offset = offset * (uint64_t)dim + (uint64_t)coordinate;
+            }
+            offset = (row / rows_per_batch) * items_per_batch + offset * slice_items;
+            memcpy((uint8_t*)(void*)output + row * slice_items * item_size,
+                   data + offset * item_size, (size_t)(slice_items * item_size));
+        }
+        return LW_STATUS_OK;
+    }
+    if (op == LW_OP_SHAPE_TO_FLOAT) {
+        const lw_runtime_tensor* reference = input_count == 0u ? NULL :
+            &session->tensors[lwm_read_u32(node + 8u)];
+        uint32_t i, count = lwm_read_u32(params + 4u);
+        output = tensor_output_data(session, lwm_read_u32(node + 40u));
+        if (output == NULL) return LW_STATUS_INVALID_SHAPE;
+        for (i = 0u; i < count; ++i) {
+            uint32_t axis = params[104u+i];
+            if (axis == 0u) {
+                uint64_t bits = lwm_read_u64(params + 40u + i * 8u);
+                int64_t value;
+                memcpy(&value, &bits, sizeof(value));
+                output[i] = (float)value;
+            } else output[i] = (float)reference->dimensions[axis - 1u];
+        }
+        return LW_STATUS_OK;
+    }
+    if (op == LW_OP_RANGE) {
+        uint32_t i, count;
+        int64_t value = lwm_read_i32(params + 4u);
+        int64_t step = lwm_read_i32(params + 8u);
+        index = lwm_read_u32(node + 40u);
+        output_tensor = &session->tensors[index];
+        output = tensor_output_data(session, index);
+        if (output == NULL) return LW_STATUS_INVALID_SHAPE;
+        count = (uint32_t)output_tensor->dimensions[0];
+        for (i = 0u; i < count; ++i, value += step) ((int64_t*)(void*)output)[i] = value;
+        return LW_STATUS_OK;
+    }
+    if (op == LW_OP_TOPK) {
+        uint32_t axis_index;
+        uint64_t outer = 1u, inner = 1u;
+        int64_t axis;
+        float* values;
+        int64_t* indices;
+        if (input_count != 1u || output_count != 2u) return LW_STATUS_INVALID_SHAPE;
+        index = lwm_read_u32(node + 8u);
+        input_tensors[0] = &session->tensors[index];
+        inputs[0] = tensor_input_data(session, index, graph_input_index, graph_input);
+        axis = lwm_read_i32(params + 4u);
+        if (axis < 0) axis += input_tensors[0]->rank;
+        if (axis < 0 || axis >= input_tensors[0]->rank) return LW_STATUS_INVALID_SHAPE;
+        for (axis_index = 0u; axis_index < input_tensors[0]->rank; ++axis_index) {
+            if (axis_index < (uint32_t)axis) outer *= (uint32_t)input_tensors[0]->dimensions[axis_index];
+            if (axis_index > (uint32_t)axis) inner *= (uint32_t)input_tensors[0]->dimensions[axis_index];
+        }
+        values = tensor_output_data(session, lwm_read_u32(node + 40u));
+        indices = (int64_t*)(void*)tensor_output_data(session, lwm_read_u32(node + 44u));
+        return lw_scalar_topk_f32(inputs[0], values, indices, outer,
+            (uint32_t)input_tensors[0]->dimensions[axis], inner,
+            lwm_read_u32(params + 8u), lwm_read_u32(params + 12u));
+    }
     if (output_count != 1u) {
         return LW_STATUS_UNSUPPORTED;
     }
@@ -528,14 +758,19 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         uint32_t tensor_index = lwm_read_u32(node + 8u + index * 4u);
         input_tensors[index] = &session->tensors[tensor_index];
         inputs[index] = tensor_input_data(session, tensor_index, graph_input_index, graph_input);
-        if (input_tensors[index]->dtype != LW_DTYPE_F32 || inputs[index] == NULL) {
+        if (inputs[index] == NULL ||
+            (op != LW_OP_CAST && op != LW_OP_INT64_MOD && op != LW_OP_EXPAND && !(op == LW_OP_WHERE && index == 0u) &&
+             input_tensors[index]->dtype != LW_DTYPE_F32 &&
+             !(integer_reduction && input_tensors[index]->dtype == LW_DTYPE_I32))) {
             return LW_STATUS_UNSUPPORTED;
         }
     }
     index = lwm_read_u32(node + 40);
     output_tensor = &session->tensors[index];
     output = tensor_output_data(session, index);
-    if (output_tensor->dtype != LW_DTYPE_F32 || output == NULL) {
+    if (output == NULL || (op != LW_OP_CAST && op != LW_OP_GREATER && op != LW_OP_INT64_MOD && op != LW_OP_EXPAND &&
+                           output_tensor->dtype != LW_DTYPE_F32 &&
+                           !(integer_reduction && output_tensor->dtype == LW_DTYPE_I32))) {
         return LW_STATUS_UNSUPPORTED;
     }
     prepared_constant = prepared_constant_for_node(session, node_index, profile);
@@ -668,8 +903,10 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
     case LW_OP_MUL:
     case LW_OP_DIV:
     case LW_OP_SUB:
-    case LW_OP_POW: {
+    case LW_OP_POW:
+    case LW_OP_PRELU: {
         lw_scalar_binary_op operation =
+            op == LW_OP_PRELU ? LW_SCALAR_BINARY_PRELU :
             op == LW_OP_ADD ? LW_SCALAR_BINARY_ADD
                             : (op == LW_OP_MUL ? LW_SCALAR_BINARY_MUL
                                                 : (op == LW_OP_DIV ? LW_SCALAR_BINARY_DIV
@@ -725,6 +962,55 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
                          (uint32_t)tensor_element_count(input_tensors[1]), read_f32(params + 4),
                          output, input_tensors[0]->rank, input_tensors[0]->dimensions)
                    : LW_STATUS_INVALID_SHAPE;
+    case LW_OP_REDUCE_MAX:
+    case LW_OP_REDUCE_MIN:
+    case LW_OP_REDUCE_SUM: {
+        uint32_t rank = input_tensors[0]->rank;
+        uint32_t axes_count = lwm_read_u16(params + 2u);
+        uint64_t strides[LW_MAX_DIMS] = {0};
+        uint64_t stride = 1u, i;
+        int reduced[LW_MAX_DIMS] = {0};
+        int is_integer = output_tensor->dtype == LW_DTYPE_I32;
+        int32_t* integer_output = (int32_t*)(void*)output;
+        const int32_t* integer_input = (const int32_t*)(const void*)inputs[0];
+        for (index = 0u; index < axes_count; ++index) {
+            int32_t axis = lwm_read_i32(params + 12u + index * 4u);
+            if (axis < 0) axis += (int32_t)rank;
+            reduced[axis] = 1;
+        }
+        for (index = rank; index != 0u;) {
+            --index;
+            if (axes_count == 0u && lwm_read_u32(params + 8u) == 0u) reduced[index] = 1;
+            if (!reduced[index]) {
+                strides[index] = stride;
+                stride *= (uint32_t)input_tensors[0]->dimensions[index];
+            }
+        }
+        for (i = 0u; i < stride; ++i) {
+            if (is_integer) integer_output[i] = op == LW_OP_REDUCE_MAX ? INT32_MIN : INT32_MAX;
+            else output[i] = op == LW_OP_REDUCE_MAX ? -INFINITY : op == LW_OP_REDUCE_MIN ? INFINITY : 0.0f;
+        }
+        for (i = 0u; i < tensor_element_count(input_tensors[0]); ++i) {
+            uint64_t offset = 0u, remaining = i;
+            for (index = rank; index != 0u;) {
+                uint32_t dim = (uint32_t)input_tensors[0]->dimensions[--index];
+                offset += (remaining % dim) * strides[index];
+                remaining /= dim;
+            }
+            if (is_integer) {
+                int32_t value = integer_input[i];
+                if (op == LW_OP_REDUCE_MAX ? value > integer_output[offset] : value < integer_output[offset])
+                    integer_output[offset] = value;
+            } else {
+                float value = inputs[0][i];
+                if (op == LW_OP_REDUCE_SUM) output[offset] += value;
+                else if (isnan(value) ||
+                         (op == LW_OP_REDUCE_MAX ? value > output[offset] : value < output[offset]))
+                    output[offset] = value;
+            }
+        }
+        return LW_STATUS_OK;
+    }
     case LW_OP_REDUCE_MEAN: {
         int32_t axes[LW_MAX_DIMS];
         uint32_t axes_count = lwm_read_u16(params + 2);
@@ -787,6 +1073,27 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         return lw_scalar_transpose_f32(inputs[0], output, input_tensors[0]->rank,
                                        input_tensors[0]->dimensions, axes_count, axes,
                                        output_tensor->dimensions);
+    }
+    case LW_OP_BATCH_ROW_DOT: {
+        uint32_t batch, i, j, k;
+        uint32_t batches = (uint32_t)output_tensor->dimensions[0];
+        uint32_t m = (uint32_t)output_tensor->dimensions[1];
+        uint32_t n = (uint32_t)output_tensor->dimensions[2];
+        uint32_t d = (uint32_t)input_tensors[0]->dimensions[2];
+        for (batch = 0u; batch < batches; ++batch) {
+            const float* left = inputs[0] + (input_tensors[0]->dimensions[0] == 1 ? 0u : (uint64_t)batch * m * d);
+            const float* right = inputs[1] + (input_tensors[1]->dimensions[0] == 1 ? 0u : (uint64_t)batch * n * d);
+            for (i = 0u; i < m; ++i) {
+                const float* a = left + (uint64_t)i * d;
+                for (j = 0u; j < n; ++j) {
+                    const float* b = right + (uint64_t)j * d;
+                    float sum = 0.0f;
+                    for (k = 0u; k < d; ++k) sum += a[k] * b[k];
+                    output[((uint64_t)batch * m + i) * n + j] = sum;
+                }
+            }
+        }
+        return LW_STATUS_OK;
     }
     case LW_OP_MATMUL: {
         uint64_t batch_count = 1u;
@@ -909,6 +1216,204 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
                                             input_tensors[0]->dimensions, output_tensor->dimensions,
                                             scales);
     }
+    case LW_OP_PAD_REFLECT: {
+        int32_t padding[LW_MAX_DIMS];
+        uint32_t rank = lwm_read_u16(params + 2u);
+        for (index = 0u; index < rank; ++index)
+            padding[index] = lwm_read_i32(params + 8u + index * 4u);
+        return lw_scalar_pad_reflect_f32(inputs[0], output, rank, input_tensors[0]->dimensions,
+                                         output_tensor->dimensions, padding);
+    }
+    case LW_OP_RESIZE_ALIGN_CORNERS:
+        if (lwm_read_u32(params + 12u) == 1u) {
+            const int32_t* src = input_tensors[0]->dimensions;
+            const int32_t* dst = output_tensor->dimensions;
+            uint64_t plane = (uint64_t)(uint32_t)src[2] * (uint32_t)src[3];
+            uint64_t planes = (uint64_t)(uint32_t)src[0] * (uint32_t)src[1];
+            uint64_t p;
+            for (p = 0u; p < planes; ++p) {
+                uint32_t y;
+                for (y = 0u; y < (uint32_t)dst[2]; ++y) {
+                    uint64_t row = (uint64_t)y * (uint32_t)src[2] / (uint32_t)dst[2];
+                    uint32_t x;
+                    for (x = 0u; x < (uint32_t)dst[3]; ++x) {
+                        uint64_t col = (uint64_t)x * (uint32_t)src[3] / (uint32_t)dst[3];
+                        *output++ = inputs[0][p * plane + row * (uint32_t)src[3] + col];
+                    }
+                }
+            }
+            return LW_STATUS_OK;
+        }
+        lw_scalar_resize_align_corners_f32(inputs[0], output, input_tensors[0]->dimensions,
+                                           output_tensor->dimensions, lwm_read_u32(params + 12u) >= 2u);
+        return LW_STATUS_OK;
+    case LW_OP_FLOOR:
+    case LW_OP_LOG:
+    case LW_OP_CLIP: {
+        uint64_t i, count = tensor_element_count(output_tensor);
+        if (op == LW_OP_FLOOR) {
+            for (i = 0u; i < count; ++i) output[i] = floorf(inputs[0][i]);
+        } else if (op == LW_OP_LOG) {
+            for (i = 0u; i < count; ++i) output[i] = logf(inputs[0][i]);
+        } else {
+            float minimum = inputs[1][0], maximum = inputs[2][0];
+            for (i = 0u; i < count; ++i) {
+                float value = inputs[0][i];
+                if (value < minimum) value = minimum;
+                if (value > maximum) value = maximum;
+                output[i] = value;
+            }
+        }
+        return LW_STATUS_OK;
+    }
+    case LW_OP_INT64_MOD:
+    case LW_OP_GREATER:
+    case LW_OP_WHERE: {
+        const uint8_t* condition = (const uint8_t*)(const void*)inputs[0];
+        uint64_t strides[3][LW_MAX_DIMS] = {{0}};
+        uint64_t i, count = op == LW_OP_GREATER ? output_tensor->byte_size :
+                            op == LW_OP_INT64_MOD ? output_tensor->byte_size / sizeof(int64_t) :
+                            tensor_element_count(output_tensor);
+        uint32_t k;
+        for (k = 0u; k < input_count; ++k) {
+            uint32_t axis = input_tensors[k]->rank;
+            uint32_t pad = output_tensor->rank - axis;
+            uint64_t stride = 1u;
+            while (axis != 0u) {
+                uint32_t dim = (uint32_t)input_tensors[k]->dimensions[--axis];
+                if (dim != 1u) strides[k][axis + pad] = stride;
+                stride *= dim;
+            }
+        }
+        for (i = 0u; i < count; ++i) {
+            uint64_t offset[3] = {0};
+            uint64_t remaining = i;
+            uint32_t axis = output_tensor->rank;
+            while (axis != 0u) {
+                uint32_t dim = (uint32_t)output_tensor->dimensions[--axis];
+                uint64_t coordinate = remaining % dim;
+                remaining /= dim;
+                for (k = 0u; k < input_count; ++k) offset[k] += coordinate * strides[k][axis];
+            }
+            if (op == LW_OP_INT64_MOD) {
+                int64_t a = ((const int64_t*)(const void*)inputs[0])[offset[0]];
+                int64_t b = ((const int64_t*)(const void*)inputs[1])[offset[1]];
+                int64_t remainder;
+                if (b == 0) return LW_STATUS_INVALID_ARGUMENT;
+                remainder = b == -1 ? 0 : a % b;
+                if (remainder != 0 && (remainder < 0) != (b < 0)) remainder += b;
+                ((int64_t*)(void*)output)[i] = remainder;
+            } else if (op == LW_OP_GREATER)
+                ((uint8_t*)(void*)output)[i] = (uint8_t)(inputs[0][offset[0]] > inputs[1][offset[1]]);
+            else
+                output[i] = condition[offset[0]] ? inputs[1][offset[1]] : inputs[2][offset[2]];
+        }
+        return LW_STATUS_OK;
+    }
+    case LW_OP_CAST: {
+        uint64_t i, count = 1u;
+        uint32_t axis;
+        uint32_t to = lwm_read_u32(params + 4u);
+        uint32_t from = input_tensors[0]->dtype;
+        const void* source = inputs[0];
+        void* destination = output;
+        for (axis = 0u; axis < output_tensor->rank; ++axis)
+            count *= (uint32_t)output_tensor->dimensions[axis];
+        for (i = 0u; i < count; ++i) {
+            int64_t integer = 0;
+            float value;
+            if (from == LW_DTYPE_F32) {
+                value = inputs[0][i];
+            } else {
+                if (from == LW_DTYPE_I64) integer = ((const int64_t*)source)[i];
+                else if (from == LW_DTYPE_I32) integer = ((const int32_t*)source)[i];
+                else integer = ((const uint8_t*)source)[i];
+                value = (float)integer;
+            }
+            if (to == 1u) output[i] = value;
+            else if (to == 9u) ((uint8_t*)destination)[i] = (uint8_t)(value != 0.0f);
+            else {
+                if (from == LW_DTYPE_F32) {
+                    double lower = to == 6u ? -2147483648.0 : -9223372036854775808.0;
+                    double upper = -lower;
+                    if (!(value >= lower && value < upper))
+                        return LW_STATUS_UNSUPPORTED;
+                    integer = (int64_t)value;
+                }
+                if (to == 6u) {
+                    uint32_t bits = (uint32_t)integer;
+                    memcpy((uint8_t*)destination + i * sizeof(bits), &bits, sizeof(bits));
+                } else ((int64_t*)destination)[i] = integer;
+            }
+        }
+        return LW_STATUS_OK;
+    }
+    case LW_OP_EXPAND: {
+        uint32_t dtype = output_tensor->dtype;
+        uint32_t item_size = dtype == LW_DTYPE_I64 ? 8u : dtype == LW_DTYPE_U8 ? 1u : 4u;
+        uint64_t i, count = output_tensor->byte_size / item_size;
+        uint32_t rank = input_tensors[0]->rank;
+        uint32_t pad = output_tensor->rank - rank;
+        for (i = 0u; i < count; ++i) {
+            uint64_t remaining = i, offset = 0u, stride = 1u;
+            uint32_t axis = output_tensor->rank;
+            while (axis > pad) {
+                uint32_t size = (uint32_t)output_tensor->dimensions[--axis];
+                uint32_t input_size = (uint32_t)input_tensors[0]->dimensions[axis - pad];
+                if (input_size != 1u) offset += (remaining % size) * stride;
+                remaining /= size;
+                stride *= input_size;
+            }
+            memcpy((uint8_t*)(void*)output + i * item_size,
+                   (const uint8_t*)(const void*)inputs[0] + offset * item_size, item_size);
+        }
+        return LW_STATUS_OK;
+    }
+    case LW_OP_LAYER_NORMALIZATION: {
+        uint32_t width;
+        uint64_t rows, row;
+        float epsilon = read_f32(params + 8u);
+        if ((input_count != 2u && input_count != 3u) || output_tensor->rank == 0u)
+            return LW_STATUS_INVALID_SHAPE;
+        width = (uint32_t)output_tensor->dimensions[output_tensor->rank - 1u];
+        rows = tensor_element_count(output_tensor) / width;
+        for (row = 0u; row < rows; ++row) {
+            const float* x = inputs[0] + row * width;
+            float* y = output + row * width;
+            double mean = 0.0, variance = 0.0;
+            float inverse;
+            uint32_t i;
+            for (i = 0u; i < width; ++i) mean += x[i];
+            mean /= width;
+            for (i = 0u; i < width; ++i) {
+                double delta = x[i] - mean;
+                variance += delta * delta;
+            }
+            inverse = (float)(1.0 / sqrt(variance / width + epsilon));
+            for (i = 0u; i < width; ++i) {
+                float bias = input_count == 3u ? inputs[2][i] : 0.0f;
+                y[i] = (float)(x[i] - mean) * inverse * inputs[1][i] + bias;
+            }
+        }
+        return LW_STATUS_OK;
+    }
+    case LW_OP_HARD_SWISH: {
+        uint64_t i;
+        uint64_t count;
+        if (input_count != 1u) return LW_STATUS_INVALID_SHAPE;
+        count = tensor_element_count(input_tensors[0]);
+        for (i = 0u; i < count; ++i) {
+            const float value = inputs[0][i];
+            const float gate = value * (1.0f / 6.0f) + 0.5f;
+            output[i] = value * (gate < 0.0f ? 0.0f : (gate > 1.0f ? 1.0f : gate));
+        }
+        return LW_STATUS_OK;
+    }
+    case LW_OP_GRID_SAMPLE:
+        if (input_count != 2u) return LW_STATUS_INVALID_SHAPE;
+        lw_scalar_grid_sample_zeros_f32(inputs[0], inputs[1], output,
+            input_tensors[0]->dimensions, output_tensor->dimensions, lwm_read_u32(params + 4u));
+        return LW_STATUS_OK;
     case LW_OP_SIGMOID:
         return input_count == 1u ? lw_scalar_sigmoid_f32(inputs[0], output,
                                                          tensor_element_count(input_tensors[0]))
@@ -1252,9 +1757,8 @@ static lw_status execute_session_nodes_f32(lw_session* session, const float* inp
     model = session->model;
     /* The session stores one CPU capability snapshot for the complete run. */
     simd_level = session->cpu.simd;
-    if (model->info.input_count != 1u || model->info.output_count != 1u) {
-        lw_set_error(error, LW_STATUS_UNSUPPORTED,
-                     "private executor currently requires one input and one output");
+    if (model->info.input_count != 1u && session->bound_graph_inputs == NULL) {
+        lw_set_error(error, LW_STATUS_UNSUPPORTED, "executor requires bound graph inputs");
         return LW_STATUS_UNSUPPORTED;
     }
     graph_input_index = lwm_read_u32(model->bytes + (size_t)model->input_offset);
@@ -1411,6 +1915,10 @@ static lw_status execute_session_f32(lw_session* session, const float* input,
         lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "session, input, and output are required");
         return LW_STATUS_INVALID_ARGUMENT;
     }
+    if (session->model->info.output_count != 1u) {
+        lw_set_error(error, LW_STATUS_UNSUPPORTED, "single-output execution requires one graph output");
+        return LW_STATUS_UNSUPPORTED;
+    }
     graph_output_index = lwm_read_u32(session->model->bytes +
                                       (size_t)session->model->output_offset);
     if (session->tensors[graph_output_index].dtype != LW_DTYPE_F32 ||
@@ -1427,6 +1935,44 @@ static lw_status execute_session_f32(lw_session* session, const float* input,
     memcpy(output, tensor_output_data(session, graph_output_index),
            (size_t)session->tensors[graph_output_index].byte_size);
     lw_set_error(error, LW_STATUS_OK, "");
+    return LW_STATUS_OK;
+}
+
+lw_status lw_session_run_outputs_f32(lw_session* session, const float* input,
+                                     uint64_t input_count, float* const* outputs,
+                                     const uint64_t* output_elements, uint32_t output_count,
+                                     lw_error* error) {
+    const lw_model* model;
+    uint32_t input_index;
+    uint32_t i;
+    lw_status status;
+    if (session == NULL || input == NULL || outputs == NULL || output_elements == NULL) {
+        lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "session, input and output buffers are required");
+        return LW_STATUS_INVALID_ARGUMENT;
+    }
+    model = session->model;
+    if (output_count != model->info.output_count || output_count == 0u) {
+        lw_set_error(error, LW_STATUS_INVALID_SHAPE, "output buffer count does not match graph");
+        return LW_STATUS_INVALID_SHAPE;
+    }
+    input_index = lwm_read_u32(model->bytes + (size_t)model->input_offset);
+    for (i = 0u; i < output_count; ++i) {
+        uint32_t index = lwm_read_u32(model->bytes + (size_t)model->output_offset + (size_t)i * 4u);
+        const lw_runtime_tensor* tensor = &session->tensors[index];
+        if (outputs[i] == NULL || tensor->dtype != LW_DTYPE_F32 ||
+            output_elements[i] != tensor_element_count(tensor) ||
+            tensor_input_data(session, index, input_index, input) == NULL) {
+            lw_set_error(error, LW_STATUS_INVALID_SHAPE, "output buffer does not match graph tensor");
+            return LW_STATUS_INVALID_SHAPE;
+        }
+    }
+    status = execute_session_nodes_f32(session, input, input_count, model->info.node_count, NULL, error);
+    if (status != LW_STATUS_OK) return status;
+    for (i = 0u; i < output_count; ++i) {
+        uint32_t index = lwm_read_u32(model->bytes + (size_t)model->output_offset + (size_t)i * 4u);
+        memcpy(outputs[i], tensor_input_data(session, index, input_index, input),
+               (size_t)session->tensors[index].byte_size);
+    }
     return LW_STATUS_OK;
 }
 
@@ -1896,6 +2442,60 @@ lw_status lw_execute_session_f32_ctc_greedy(
     }
     lw_set_error(error, LW_STATUS_OK, "");
     return LW_STATUS_OK;
+}
+
+lw_status lw_execute_graph(lw_session* session, const float* const* inputs,
+                           const uint64_t* input_elements, uint32_t input_count,
+                           void* const* outputs, const uint64_t* output_bytes,
+                           uint32_t output_count, lw_error* error) {
+    const lw_model* model;
+    uint32_t i, first_index;
+    lw_status status;
+    if (session == NULL || inputs == NULL || input_elements == NULL ||
+        outputs == NULL || output_bytes == NULL || session->bound_graph_inputs != NULL) {
+        lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid graph input or output buffers");
+        return LW_STATUS_INVALID_ARGUMENT;
+    }
+    model = session->model;
+    if (input_count == 0u || input_count != model->info.input_count ||
+        output_count != model->info.output_count) {
+        lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "graph input or output count mismatch");
+        return LW_STATUS_INVALID_ARGUMENT;
+    }
+    first_index = lwm_read_u32(model->bytes + (size_t)model->input_offset);
+    for (i = 0u; i < input_count; ++i) {
+        uint32_t index = lwm_read_u32(model->bytes + (size_t)model->input_offset + i * 4u);
+        const lw_runtime_tensor* tensor = &session->tensors[index];
+        if (inputs[i] == NULL || tensor->dtype != LW_DTYPE_F32 ||
+            input_elements[i] != tensor_element_count(tensor)) {
+            lw_set_error(error, LW_STATUS_INVALID_SHAPE, "graph input type or length mismatch");
+            return LW_STATUS_INVALID_SHAPE;
+        }
+    }
+    for (i = 0u; i < output_count; ++i) {
+        uint32_t index = lwm_read_u32(model->bytes + (size_t)model->output_offset + i * 4u);
+        if (outputs[i] == NULL || output_bytes[i] != session->tensors[index].byte_size) {
+            lw_set_error(error, LW_STATUS_INVALID_SHAPE, "graph output length mismatch");
+            return LW_STATUS_INVALID_SHAPE;
+        }
+    }
+    session->bound_graph_inputs = inputs;
+    status = execute_session_nodes_f32(session, inputs[0], input_elements[0],
+                                       model->info.node_count, NULL, error);
+    if (status == LW_STATUS_OK) {
+        for (i = 0u; i < output_count; ++i) {
+            uint32_t index = lwm_read_u32(model->bytes + (size_t)model->output_offset + i * 4u);
+            const float* source = tensor_input_data(session, index, first_index, inputs[0]);
+            if (source == NULL) {
+                status = LW_STATUS_INVALID_SHAPE;
+                lw_set_error(error, status, "graph output has no backing storage");
+                break;
+            }
+            memcpy(outputs[i], source, (size_t)output_bytes[i]);
+        }
+    }
+    session->bound_graph_inputs = NULL;
+    return status;
 }
 
 lw_status lw_execute_session_f32(lw_session* session, const float* input,

@@ -1,0 +1,128 @@
+{
+  "tools": {
+    "onnx": "1.22.0",
+    "onnxruntime": "1.21.0",
+    "numpy": "2.4.3",
+    "pyyaml": "6.0.2"
+  },
+  "source": {
+    "repository": "https://huggingface.co/PaddlePaddle/SLANet_plus_onnx",
+    "revision": "7dbe640e127602bf506815e822c09758de73c482",
+    "files": {
+      "inference.onnx": {
+        "sha256": "7790c0c13ce064782c9d22ebeb16b4da8216f83d3ba576da962c106ef58386da",
+        "bytes": 7782138
+      },
+      "inference.yml": {
+        "sha256": "8a6372d3269a6f112fe13a2da7952a84da6e112c10a3146cbb43de5bd01d19fa",
+        "bytes": 2035
+      }
+    },
+    "processing": "none: inference.onnx is the official export, byte for byte"
+  },
+  "model": {
+    "name": "SLANet_plus",
+    "kind": "table",
+    "ir_version": 8,
+    "opset": {
+      "ai.onnx": 17
+    },
+    "nodes": 438,
+    "inputs": [
+      {
+        "name": "x",
+        "shape": [
+          "DynamicDimension.0",
+          3,
+          "DynamicDimension.1",
+          "DynamicDimension.2"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          "DynamicDimension.3",
+          "DynamicDimension.4",
+          8
+        ]
+      },
+      {
+        "name": "fetch_name_1",
+        "shape": [
+          "DynamicDimension.5",
+          "DynamicDimension.6",
+          50
+        ]
+      }
+    ],
+    "operators": {
+      "Identity": 110,
+      "Conv": 77,
+      "BatchNormalization": 73,
+      "HardSwish": 73,
+      "Concat": 26,
+      "Slice": 13,
+      "Reshape": 9,
+      "Shape": 8,
+      "Squeeze": 8,
+      "Unsqueeze": 8,
+      "Add": 6,
+      "Cast": 6,
+      "Expand": 5,
+      "Mul": 4,
+      "Resize": 3,
+      "GlobalAveragePool": 2,
+      "Relu": 2,
+      "HardSigmoid": 2,
+      "Transpose": 1,
+      "Loop": 1,
+      "Softmax": 1
+    }
+  },
+  "labels": null,
+  "dictionary": {
+    "file": "dict.txt",
+    "entries": 48,
+    "sha256": "68d344a84b726e043f390122240ff2b2ced2949b2a80ce9b61ae955054d190ef"
+  },
+  "onnxruntime_smoke": {
+    "graph_optimization": "disabled",
+    "seed": 137,
+    "inputs": {
+      "x": [
+        1,
+        3,
+        488,
+        488
+      ]
+    },
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          1,
+          10,
+          8
+        ],
+        "dtype": "float32",
+        "min": 0.0,
+        "max": 0.9884629249572754,
+        "mean": 0.4284982681274414
+      },
+      {
+        "name": "fetch_name_1",
+        "shape": [
+          1,
+          10,
+          50
+        ],
+        "dtype": "float32",
+        "min": 2.3805468633178095e-27,
+        "max": 0.999998927116394,
+        "mean": 0.019999999552965164
+      }
+    ]
+  }
+}

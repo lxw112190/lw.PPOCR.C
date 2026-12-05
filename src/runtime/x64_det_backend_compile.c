@@ -442,7 +442,17 @@ static lw_status compile_node(const lw_model* model, const lw_session* session,
         }
         break;
     }
-    case LW_OP_ADD: case LW_OP_MUL: case LW_OP_DIV: case LW_OP_SUB: case LW_OP_POW:
+    case LW_OP_ADD: case LW_OP_MUL: case LW_OP_DIV: case LW_OP_SUB: case LW_OP_POW: {
+        uint32_t left = input_index;
+        uint32_t right = lwm_read_u32(node + 12u);
+        /* Paddle's learnable affine can put a scalar first. Reuse the
+         * right-scalar kernel for commutative operations. */
+        if ((semantic == LW_OP_ADD || semantic == LW_OP_MUL) &&
+            program->values[left].bytes == sizeof(float) &&
+            program->values[right].bytes == out_value->bytes) {
+            left = right;
+            right = input_index;
+        }
         op->kind = semantic == LW_OP_ADD ? LW_X64_DET_OP_ADD
             : semantic == LW_OP_MUL ? LW_X64_DET_OP_MUL
             : semantic == LW_OP_DIV ? LW_X64_DET_OP_DIV
@@ -451,19 +461,20 @@ static lw_status compile_node(const lw_model* model, const lw_session* session,
         op->data.binary.element_count = elements;
         op->data.binary.layout = layout;
         op->data.binary.output_offset = out_value->offset;
-        op->data.binary.left_offset = det_slot_offset(program, input_index, layout);
-        op->data.binary.left_constant = program->values[input_index].constant_data;
-        op->data.binary.right_offset = det_slot_offset(program, lwm_read_u32(node + 12u), layout);
-        op->data.binary.right_constant = program->values[lwm_read_u32(node + 12u)].constant_data;
+        op->data.binary.left_offset = det_slot_offset(program, left, layout);
+        op->data.binary.left_constant = program->values[left].constant_data;
+        op->data.binary.right_offset = det_slot_offset(program, right, layout);
+        op->data.binary.right_constant = program->values[right].constant_data;
         op->data.binary.broadcast_kind =
-            program->values[lwm_read_u32(node + 12u)].bytes == sizeof(float)
+            program->values[right].bytes == sizeof(float)
                 ? LW_X64_DET_BROADCAST_RIGHT_SCALAR
-            : program->values[lwm_read_u32(node + 12u)].bytes == out_value->bytes
+            : program->values[left].bytes == out_value->bytes &&
+              program->values[right].bytes == out_value->bytes
                 ? LW_X64_DET_BROADCAST_SAME
-            : (program->values[lwm_read_u32(node + 12u)].bytes ==
+            : (program->values[right].bytes ==
                    (uint64_t)out_value->dimensions[3] * sizeof(float))
                 ? LW_X64_DET_BROADCAST_RIGHT_CHANNEL
-            : ((program->values[input_index].bytes ==
+            : ((program->values[left].bytes ==
                    (uint64_t)out_value->dimensions[3] * sizeof(float))
                 ? LW_X64_DET_BROADCAST_LEFT_CHANNEL
                 : LW_X64_DET_BROADCAST_GENERAL);
@@ -477,15 +488,23 @@ static lw_status compile_node(const lw_model* model, const lw_session* session,
             op->data.binary.channels = (uint32_t)out_value->dimensions[1];
             op->data.binary.pixels = op->data.binary.channels != 0u
                 ? (uint32_t)(elements / op->data.binary.channels) : 0u;
-            if (program->values[lwm_read_u32(node + 12u)].bytes ==
+            if (program->values[right].bytes ==
                 (uint64_t)op->data.binary.channels * sizeof(float)) {
                 op->data.binary.broadcast_kind = LW_X64_DET_BROADCAST_RIGHT_CHANNEL;
-            } else if (program->values[input_index].bytes ==
+            } else if (program->values[left].bytes ==
                        (uint64_t)op->data.binary.channels * sizeof(float)) {
                 op->data.binary.broadcast_kind = LW_X64_DET_BROADCAST_LEFT_CHANNEL;
             }
         }
+        if (op->data.binary.broadcast_kind == LW_X64_DET_BROADCAST_GENERAL ||
+            (op->data.binary.broadcast_kind != LW_X64_DET_BROADCAST_LEFT_CHANNEL &&
+             program->values[left].bytes != out_value->bytes) ||
+            (op->data.binary.broadcast_kind == LW_X64_DET_BROADCAST_LEFT_CHANNEL &&
+             program->values[right].bytes != out_value->bytes)) {
+            return LW_STATUS_UNSUPPORTED;
+        }
         break;
+    }
     case LW_OP_REDUCE_MEAN:
         op->kind = LW_X64_DET_OP_REDUCE_MEAN;
         op->data.reduce.input_offset = det_slot_offset(program, input_index, layout);
@@ -1078,6 +1097,7 @@ static lw_x64_det_compile_result lower_ops(const lw_model* model, const lw_sessi
             uint32_t out = lwm_read_u32(node + 40u);
             program->values[out].alias = 1u;
             program->values[out].alias_of = in;
+            program->values[out].constant_data = program->values[in].constant_data;
             program->values[out].offset = program->values[in].offset;
             ++program->semantic_elided;
             program->values[out].producer = (int32_t)i;

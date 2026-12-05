@@ -1,0 +1,99 @@
+{
+  "tools": {
+    "onnx": "1.22.0",
+    "onnxruntime": "1.21.0",
+    "numpy": "2.4.3",
+    "pyyaml": "6.0.2"
+  },
+  "source": {
+    "repository": "https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_table_cls_onnx",
+    "revision": "605f623b09f67a562bae77e781d5d5266f14905a",
+    "files": {
+      "inference.onnx": {
+        "sha256": "f8e4cb1b58a29bebd36852edcb238b53e0acefa75116a8a4db443f13dbc72b0b",
+        "bytes": 6777817
+      },
+      "inference.yml": {
+        "sha256": "891b1f4b0ccddaf6aca0fce8c8a38e5ab5da9f62fb9adaa7c75e161ee03bb787",
+        "bytes": 762
+      }
+    },
+    "processing": "none: inference.onnx is the official export, byte for byte"
+  },
+  "model": {
+    "name": "PP-LCNet_x1_0_table_cls",
+    "kind": "cls",
+    "ir_version": 3,
+    "opset": {
+      "ai.onnx": 7
+    },
+    "nodes": 307,
+    "inputs": [
+      {
+        "name": "x",
+        "shape": [
+          "DynamicDimension.0",
+          3,
+          224,
+          224
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          "DynamicDimension.1",
+          2
+        ]
+      }
+    ],
+    "operators": {
+      "Constant": 156,
+      "Conv": 32,
+      "Mul": 31,
+      "HardSigmoid": 30,
+      "BatchNormalization": 27,
+      "Identity": 11,
+      "Reshape": 5,
+      "Add": 5,
+      "GlobalAveragePool": 3,
+      "Relu": 2,
+      "Shape": 1,
+      "Slice": 1,
+      "Concat": 1,
+      "MatMul": 1,
+      "Softmax": 1
+    }
+  },
+  "labels": [
+    "wired_table",
+    "wireless_table"
+  ],
+  "dictionary": null,
+  "onnxruntime_smoke": {
+    "graph_optimization": "disabled",
+    "seed": 137,
+    "inputs": {
+      "x": [
+        1,
+        3,
+        224,
+        224
+      ]
+    },
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          1,
+          2
+        ],
+        "dtype": "float32",
+        "min": 0.3306344747543335,
+        "max": 0.6693655252456665,
+        "mean": 0.5
+      }
+    ]
+  }
+}

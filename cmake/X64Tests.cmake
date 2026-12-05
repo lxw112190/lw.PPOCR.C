@@ -270,6 +270,12 @@
         add_test(NAME x64_det_backend_contract_sharded
             COMMAND x64-det-backend-contract-driver ${LW_PPOCR_C_DET_LWM} 640 640)
         set_tests_properties(x64_det_backend_contract_sharded PROPERTIES TIMEOUT 180)
+        set(seal_det_model "${PROJECT_SOURCE_DIR}/models/extensions/PP-OCRv4_mobile_seal_det/inference.onnx")
+        if(EXISTS "${seal_det_model}")
+            add_test(NAME x64_seal_det_backend_contract
+                COMMAND x64-det-backend-contract-driver "${seal_det_model}" 32 64)
+            set_tests_properties(x64_seal_det_backend_contract PROPERTIES TIMEOUT 120)
+        endif()
         add_executable(x64-det-layout-benchmark-driver
             tests/x64_det_layout_benchmark_driver.c)
         target_link_libraries(x64-det-layout-benchmark-driver PRIVATE lw_ppocr_c)

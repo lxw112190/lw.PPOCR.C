@@ -27,6 +27,8 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
     steps:
       - uses: actions/checkout@v7
+        with:
+          lfs: true
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -42,17 +44,34 @@ jobs:
       - name: Verify readable OCR contracts
         if: runner.os == 'Linux'
         run: python -m unittest discover -s tests -p "test_*ocr_text*.py"
+      - name: Fetch pinned document fixtures
+        shell: bash
+        run: |
+          mkdir -p build
+          curl --fail --location --retry 3 --output build/seal-reference.png https://raw.githubusercontent.com/sdcb/SimdPaddleOCR/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3/seal.png
+          curl --fail --location --retry 3 --output build/unwarp-reference.jpg https://raw.githubusercontent.com/sdcb/SimdPaddleOCR/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3/unwarp.jpg
+          for sample in table-wired.jpg table-wireless.png layout.jpg; do
+            curl --fail --location --retry 3 --output "build/$sample" "https://raw.githubusercontent.com/sdcb/SimdPaddleOCR/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3/$sample"
+          done
       - name: Configure Windows MSVC
         if: runner.os == 'Windows'
         run: >-
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-          -DBUILD_TESTING=ON
+          -DBUILD_TESTING=ON -DLW_TEST_DOCUMENT_LAYOUT=ON
+          -DLW_TEST_SEAL_SAMPLE="${{ github.workspace }}/build/seal-reference.png"
+          -DLW_TEST_UNWARP_SAMPLE="${{ github.workspace }}/build/unwarp-reference.jpg"
+          -DLW_TEST_TABLE_SAMPLES="${{ github.workspace }}/build"
+          -DLW_TEST_LAYOUT_SAMPLE="${{ github.workspace }}/build/layout.jpg"
       - name: Configure Linux
         if: runner.os == 'Linux'
         run: >-
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
-          -DBUILD_TESTING=ON
+          -DBUILD_TESTING=ON -DLW_TEST_DOCUMENT_LAYOUT=ON
+          -DLW_TEST_SEAL_SAMPLE="${{ github.workspace }}/build/seal-reference.png"
+          -DLW_TEST_UNWARP_SAMPLE="${{ github.workspace }}/build/unwarp-reference.jpg"
+          -DLW_TEST_TABLE_SAMPLES="${{ github.workspace }}/build"
+          -DLW_TEST_LAYOUT_SAMPLE="${{ github.workspace }}/build/layout.jpg"
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
       - name: Build runtime and convert models

@@ -98,4 +98,10 @@ lw_status lw_execute_session_f32_ctc_greedy(
     uint32_t* best_indices, float* best_probabilities, uint32_t time_steps,
     uint32_t class_count, lw_execution_profile* profile, lw_error* error);
 
+/* Synchronous graph execution. Outputs are sized in bytes and follow graph order. */
+lw_status lw_execute_graph(lw_session* session, const float* const* inputs,
+                           const uint64_t* input_elements, uint32_t input_count,
+                           void* const* outputs, const uint64_t* output_bytes,
+                           uint32_t output_count, lw_error* error);
+
 #endif

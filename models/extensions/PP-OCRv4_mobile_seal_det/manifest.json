@@ -1,0 +1,186 @@
+{
+  "tools": {
+    "paddlepaddle": "3.1.1",
+    "paddle2onnx": "2.1.0",
+    "onnx": "1.17.0",
+    "onnxruntime": "1.21.0",
+    "numpy": "2.2.6",
+    "opencv-python-headless": "5.1.0.95"
+  },
+  "source": {
+    "repository": "https://huggingface.co/PaddlePaddle/PP-OCRv4_mobile_seal_det",
+    "revision": "22ecaa81550a4c159bf3779293aa15d4b4797346",
+    "files": {
+      "inference.json": {
+        "sha256": "05feef1acb00aa4cd7362b15f7f501fc4f99d7b1fa73c1c871e0c7b1504b0f5c",
+        "bytes": 229777
+      },
+      "inference.pdiparams": {
+        "sha256": "6c8eaed9baf7af3a55c9b36d5aeabc6061b99b2cb9dfb7d0157397a1aad0fe44",
+        "bytes": 4692937
+      },
+      "inference.yml": {
+        "sha256": "e8a924f30ed9a2072b7745bc5a9612308137b562d644e62831b69f99bb8049ab",
+        "bytes": 927
+      },
+      "config.json": {
+        "sha256": "2901b96dd5184c21ae6e1ee31c1bbaa67bb0da2271f0e10ff05455a3cd46f566",
+        "bytes": 2908
+      },
+      "README.md": {
+        "sha256": "53f107cebc6180e1594945e8e6744a1c0a98b6395dd4ef741fb0ff89e308c5e8",
+        "bytes": 7457
+      }
+    },
+    "processing": "paddle2onnx.export(default opset, optimize_tool=None); no onnxsim, no fixed input shape",
+    "calibration": "same settings reproduce PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx byte for byte (graph)"
+  },
+  "output": {
+    "file": "inference.onnx",
+    "sha256": "1d559581c8e8ef19a7f6d3b82f267ff51da31d863dd44ebb2bd02dd5f1a99d12",
+    "bytes": 4767934
+  },
+  "model": {
+    "name": "PP-OCRv4_mobile_seal_det",
+    "kind": "det",
+    "ir_version": 6,
+    "opset": {
+      "ai.onnx": 11
+    },
+    "nodes": 949,
+    "inputs": [
+      {
+        "name": "x",
+        "shape": [
+          "DynamicDimension.0",
+          3,
+          "DynamicDimension.1",
+          "DynamicDimension.2"
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          "DynamicDimension.3",
+          1,
+          "DynamicDimension.4",
+          "DynamicDimension.5"
+        ]
+      }
+    ],
+    "operators": {
+      "Constant": 313,
+      "Identity": 248,
+      "Add": 117,
+      "Mul": 86,
+      "Conv": 62,
+      "Reshape": 54,
+      "HardSigmoid": 34,
+      "Relu": 12,
+      "GlobalAveragePool": 10,
+      "Resize": 6,
+      "BatchNormalization": 3,
+      "ConvTranspose": 2,
+      "Concat": 1,
+      "Sigmoid": 1
+    }
+  },
+  "demo_image": {
+    "url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/seal_text_det.png",
+    "sha256": "be29cb91999450742958c62ead08f93825b92e5fa4290c063cc7991259da6c24"
+  },
+  "comparisons": [
+    {
+      "case": "random-640x640",
+      "input": [
+        1,
+        3,
+        640,
+        640
+      ],
+      "output": [
+        1,
+        1,
+        640,
+        640
+      ],
+      "max_abs": 1.2995013776162523e-07,
+      "mask_pixels": 0,
+      "mask_mismatch": 0
+    },
+    {
+      "case": "random-736x512",
+      "input": [
+        1,
+        3,
+        736,
+        512
+      ],
+      "output": [
+        1,
+        1,
+        736,
+        512
+      ],
+      "max_abs": 9.880618279112241e-08,
+      "mask_pixels": 0,
+      "mask_mismatch": 0
+    },
+    {
+      "case": "random-320x960",
+      "input": [
+        1,
+        3,
+        320,
+        960
+      ],
+      "output": [
+        1,
+        1,
+        320,
+        960
+      ],
+      "max_abs": 1.3708739743378828e-07,
+      "mask_pixels": 0,
+      "mask_mismatch": 0
+    },
+    {
+      "case": "random-160x160",
+      "input": [
+        1,
+        3,
+        160,
+        160
+      ],
+      "output": [
+        1,
+        1,
+        160,
+        160
+      ],
+      "max_abs": 9.480956464358314e-08,
+      "mask_pixels": 0,
+      "mask_mismatch": 0
+    },
+    {
+      "case": "demo-seal_text_det.png",
+      "input": [
+        1,
+        3,
+        736,
+        736
+      ],
+      "output": [
+        1,
+        1,
+        736,
+        736
+      ],
+      "max_abs": 3.680586814880371e-05,
+      "mask_pixels": 132608,
+      "mask_mismatch": 0
+    }
+  ]
+}

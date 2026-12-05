@@ -348,6 +348,7 @@ bundles as versioned ZIP/TAR.GZ assets when the release workflow runs.
 ## Documentation
 
 - [Supported operators and model analysis](docs/SUPPORTED_OPS_V0.md)
+- [Native document and multilingual extensions](models/extensions/README.md)
 - [Supported model status](docs/supported-models.md) and
   [PP-OCRv6 Small analysis](docs/ppocrv6-small-analysis.md)
 - [C API and ownership rules](docs/c-api.md)

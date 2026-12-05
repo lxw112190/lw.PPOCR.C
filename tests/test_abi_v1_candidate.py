@@ -76,6 +76,32 @@ class AbiV1CandidateTest(unittest.TestCase):
             if symbol.startswith("lw_model_")
             or symbol.startswith("lw_session_")
             or symbol == "lw_tensor_desc_init"
+            or symbol in {
+                "lw_document_unwarper_create",
+                "lw_document_unwarper_free",
+                "lw_document_layout_create",
+                "lw_document_layout_free",
+                "lw_document_layout_run_f32",
+                "lw_document_layout_run_bgr_u8",
+                "lw_document_layout_mask_polygon",
+                "lw_table_structure_create",
+                "lw_table_structure_free",
+                "lw_table_structure_run_f32",
+                "lw_table_structure_run_bgr_u8",
+                "lw_table_structure_format_html",
+                "lw_table_structure_format_html_with_text",
+                "lw_table_structure_match_lines",
+                "lw_document_unwarper_run_bgr_u8",
+                "lw_document_orientation_create",
+                "lw_document_orientation_free",
+                "lw_document_orientation_classify_bgr_u8",
+                "lw_table_classifier_create",
+                "lw_seal_rectify_bgr_u8",
+                "lw_seal_rectify_rectangle_bgr_u8",
+                "lw_seal_detector_create",
+                "lw_seal_detector_detect_bgr_u8",
+                "lw_table_classifier_classify_bgr_u8",
+            }
         }
         unexpected = sorted(actual - symbols - allowed_experimental)
         self.assertEqual(unexpected, [])

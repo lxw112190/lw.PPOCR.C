@@ -5,6 +5,7 @@
 
 #include "lw_infer.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define LW_REC_INPUT_HEIGHT 48u
@@ -36,6 +37,8 @@ lw_status lw_rec_dictionary_load(const char* path_utf8, lw_rec_dictionary** out_
                                  lw_error* error);
 void lw_rec_dictionary_free(lw_rec_dictionary* dictionary);
 void lw_rec_dictionary_retain(lw_rec_dictionary* dictionary);
+lw_status lw_rec_dictionary_order_text(const lw_rec_dictionary* dictionary, char* text,
+                                      size_t bytes, lw_error* error);
 uint32_t lw_rec_dictionary_class_count(const lw_rec_dictionary* dictionary);
 uint32_t lw_rec_dictionary_max_label_byte_count(const lw_rec_dictionary* dictionary);
 

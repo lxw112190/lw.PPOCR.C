@@ -8,6 +8,7 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 *.onnx binary
+models/extensions/PP-DocLayoutV3/inference.onnx filter=lfs diff=lfs merge=lfs -text
 *.lwm binary
 models/**/*.txt binary
 *.png binary

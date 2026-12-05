@@ -49,6 +49,69 @@ static uint32_t contour_collect(det_contour* contour, det_point* points) {
     return count;
 }
 
+lw_status lw_db_trace_contour(const uint8_t* bitmap, uint32_t width, uint32_t height,
+                             uint32_t seed, det_point* points, uint32_t capacity,
+                             uint32_t* point_count) {
+    static const int8_t dx[8] = {-1, -1, 0, 1, 1, 1, 0, -1};
+    static const int8_t dy[8] = {0, -1, -1, -1, 0, 1, 1, 1};
+    uint64_t pixels = (uint64_t)width * height;
+    uint64_t budget;
+    uint32_t current = seed;
+    uint32_t first_next = UINT32_MAX;
+    uint32_t count = 0u;
+    unsigned back = 0u;
+    unsigned incoming = 8u;
+
+    if (point_count == NULL) return LW_STATUS_INVALID_ARGUMENT;
+    *point_count = 0u;
+    if (bitmap == NULL || pixels > UINT32_MAX || seed >= pixels || bitmap[seed] == 0u)
+        return LW_STATUS_INVALID_ARGUMENT;
+    budget = pixels * 8u;
+    while (budget-- != 0u) {
+        uint32_t x = current % width;
+        uint32_t y = current / width;
+        unsigned offset;
+        unsigned direction = back;
+        uint32_t next = UINT32_MAX;
+
+        for (offset = 0u; offset < 8u; ++offset) {
+            int64_t nx;
+            int64_t ny;
+            direction = (back + offset) % 8u;
+            nx = (int64_t)x + dx[direction];
+            ny = (int64_t)y + dy[direction];
+            if (nx >= 0 && ny >= 0 && nx < width && ny < height) {
+                uint32_t index = (uint32_t)ny * width + (uint32_t)nx;
+                if (bitmap[index] != 0u) {
+                    next = index;
+                    break;
+                }
+            }
+        }
+        if (current == seed && first_next == next && count != 0u) {
+            *point_count = count;
+            return points != NULL && count > capacity ? LW_STATUS_OUT_OF_BOUNDS : LW_STATUS_OK;
+        }
+        if (current == seed && count == 0u) first_next = next;
+        if (direction != incoming || next == UINT32_MAX) {
+            if (points != NULL && count < capacity)
+                points[count] = (det_point){(float)x, (float)y};
+            if (count == UINT32_MAX) return LW_STATUS_OUT_OF_BOUNDS;
+            ++count;
+        }
+        if (next == UINT32_MAX) {
+            *point_count = count;
+            return points != NULL && count > capacity ? LW_STATUS_OUT_OF_BOUNDS : LW_STATUS_OK;
+        }
+        /* The cell immediately preceding the selected neighbor in the
+         * clockwise search is adjacent to the new pixel. */
+        back = (direction + (direction % 2u == 0u ? 6u : 5u)) % 8u;
+        incoming = direction;
+        current = next;
+    }
+    return LW_STATUS_INVALID_SHAPE;
+}
+
 /* Grow the reusable scratch buffers to cover this image. Buffers only grow;
  * a detector that processes many same-size images allocates once. */
 static lw_status workspace_grow(lw_db_postprocess_workspace* workspace, uint32_t pixels,
@@ -120,6 +183,8 @@ void lw_db_postprocess_workspace_free(lw_db_postprocess_workspace* workspace) {
     free(workspace->score_hit_low);
     free(workspace->score_thresholds);
     free(workspace->unclip_result);
+    free(workspace->polygon_mask);
+    free(workspace->polygon_contour);
     free(workspace->unclip_normals);
     free(workspace->unclip_pts);
     free(workspace->results);
@@ -167,7 +232,7 @@ static void fill_foreground(const uint8_t* bitmap, uint8_t* visited,
         int32_t direction;
         uint32_t scan_from;
         uint32_t scan_to;
-        contour_include(contour, y, run_left, run_right);
+        if (contour != NULL) contour_include(contour, y, run_left, run_right);
         scan_from = run_left > 0u ? run_left - 1u : 0u;
         scan_to = run_right + 1u < map_width ? run_right + 1u : map_width - 1u;
         for (direction = -1; direction <= 1; direction += 2) {
@@ -294,13 +359,14 @@ static lw_status finish_contour(det_contour* contour, const float* prediction,
                                result_count);
 }
 
-lw_status lw_db_postprocess_f32_ws(
+static lw_status postprocess_f32_ws(
     const float* prediction, uint32_t map_width, uint32_t map_height,
     float bitmap_threshold, float box_threshold, float unclip_ratio,
     uint32_t use_dilation, uint32_t max_candidates, uint32_t source_width,
     uint32_t source_height, float width_ratio, float height_ratio,
     lw_detection_box* boxes, uint32_t box_capacity, uint32_t* box_count,
-    lw_db_postprocess_workspace* workspace, lw_pipeline_component_profile* profile) {
+    lw_db_postprocess_workspace* workspace, lw_pipeline_component_profile* profile,
+    lw_seal_polygon_callback callback, void* context) {
     uint64_t pixel_count;
     uint8_t* bitmap;
     uint8_t* visited;
@@ -377,12 +443,43 @@ lw_status lw_db_postprocess_f32_ws(
         if (bitmap[(size_t)start] == 0u || visited[(size_t)start] != 0u)
             continue;
         ++candidate_count;
+        if (callback != NULL) {
+            uint32_t count;
+            uint32_t expanded;
+            float score;
+            fill_foreground(bitmap, visited, map_width, map_height, start, NULL, stack);
+            status = lw_db_trace_contour(bitmap, map_width, map_height, start,
+                                         workspace->polygon_contour,
+                                         workspace->polygon_contour_capacity, &count);
+            if (status != LW_STATUS_OK && status != LW_STATUS_OUT_OF_BOUNDS) return status;
+            if (count < 3u) continue;
+            if (count > workspace->polygon_contour_capacity) {
+                det_point* points;
+                if (!lw_db_allocation_fits(count, sizeof(*points))) return LW_STATUS_OUT_OF_BOUNDS;
+                points = (det_point*)realloc(workspace->polygon_contour, (size_t)count * sizeof(*points));
+                if (points == NULL) return LW_STATUS_OUT_OF_MEMORY;
+                workspace->polygon_contour = points;
+                workspace->polygon_contour_capacity = count;
+                status = lw_db_trace_contour(bitmap, map_width, map_height, start, points, count, &count);
+                if (status != LW_STATUS_OK) return status;
+            }
+            status = lw_db_prepare_polygon(workspace->polygon_contour, count, prediction,
+                                           map_width, map_height, box_threshold, unclip_ratio,
+                                           source_width, source_height, workspace, &expanded, &score);
+            if (status != LW_STATUS_OK) return status;
+            if (expanded != 0u) {
+                callback(context, workspace->unclip_result, expanded, score);
+                ++*box_count;
+            }
+            continue;
+        }
         fill_foreground(bitmap, visited, map_width, map_height, start, &contour, stack);
         status = finish_contour(&contour, prediction, map_width, map_height, box_threshold,
                                 unclip_ratio, source_width, source_height, workspace, profile,
                                 &result_count);
         if (status != LW_STATUS_OK) return status;
     }
+    if (callback != NULL) return LW_STATUS_OK;
     /* OpenCV RETR_LIST also returns contours for enclosed background regions:
      * flood the exterior background from the image border, then trace the
      * remaining zero components as holes with 4-connectivity (the complement
@@ -423,6 +520,29 @@ lw_status lw_db_postprocess_f32_ws(
         memcpy(boxes, results, (size_t)result_count * sizeof(*boxes));
     }
     return LW_STATUS_OK;
+}
+
+lw_status lw_db_postprocess_f32_ws(
+    const float* prediction, uint32_t map_width, uint32_t map_height,
+    float bitmap_threshold, float box_threshold, float unclip_ratio,
+    uint32_t use_dilation, uint32_t max_candidates, uint32_t source_width,
+    uint32_t source_height, float width_ratio, float height_ratio,
+    lw_detection_box* boxes, uint32_t box_capacity, uint32_t* box_count,
+    lw_db_postprocess_workspace* workspace, lw_pipeline_component_profile* profile) {
+    return postprocess_f32_ws(prediction, map_width, map_height, bitmap_threshold, box_threshold,
+        unclip_ratio, use_dilation, max_candidates, source_width, source_height, width_ratio,
+        height_ratio, boxes, box_capacity, box_count, workspace, profile, NULL, NULL);
+}
+
+lw_status lw_db_postprocess_seal_f32_ws(
+    const float* prediction, uint32_t map_width, uint32_t map_height,
+    float bitmap_threshold, float box_threshold, float unclip_ratio, uint32_t max_candidates,
+    uint32_t source_width, uint32_t source_height, lw_seal_polygon_callback callback,
+    void* context, uint32_t* result_count, lw_db_postprocess_workspace* workspace) {
+    if (callback == NULL) return LW_STATUS_INVALID_ARGUMENT;
+    return postprocess_f32_ws(prediction, map_width, map_height, bitmap_threshold, box_threshold,
+        unclip_ratio, 0u, max_candidates, source_width, source_height, 1.0f, 1.0f,
+        NULL, 0u, result_count, workspace, NULL, callback, context);
 }
 
 lw_status lw_db_postprocess_f32(const float* prediction, uint32_t map_width, uint32_t map_height,

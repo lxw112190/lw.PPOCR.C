@@ -31,7 +31,31 @@ enum {
     LW_OP_SUB = 22,
     LW_OP_SQRT = 23,
     LW_OP_POW = 24,
-    LW_OP_SLICE = 25
+    LW_OP_SLICE = 25,
+    LW_OP_GRID_SAMPLE = 26,
+    LW_OP_RESIZE_ALIGN_CORNERS = 27,
+    LW_OP_PAD_REFLECT = 28,
+    LW_OP_PRELU = 29,
+    LW_OP_HARD_SWISH = 30,
+    LW_OP_TOPK = 31,
+    LW_OP_LAYER_NORMALIZATION = 32,
+    LW_OP_EXPAND = 33,
+    LW_OP_CAST = 34,
+    LW_OP_WHERE = 35,
+    LW_OP_REDUCE_MAX = 36,
+    LW_OP_REDUCE_MIN = 37,
+    LW_OP_REDUCE_SUM = 38,
+    LW_OP_RANGE = 39,
+    LW_OP_TILE = 40,
+    LW_OP_GATHER_ND = 41,
+    LW_OP_GREATER = 42,
+    LW_OP_FLOOR = 43,
+    LW_OP_LOG = 44,
+    LW_OP_CLIP = 45,
+    LW_OP_SHAPE_TO_FLOAT = 46,
+    LW_OP_BATCH_ROW_DOT = 47,
+    LW_OP_INT64_MOD = 49,
+    LW_OP_SCATTER_ND = 50
 };
 
 #endif
