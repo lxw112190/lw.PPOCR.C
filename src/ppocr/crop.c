@@ -97,11 +97,17 @@ lw_status lw_crop_split_seal_edges(const lw_polygon_point* polygon, uint32_t cou
         }
     }
     length = (tail + count - head) % count;
-    for (i = 0u; i < length; ++i) edge[i] = polygon[(head + 1u + i) % count];
+    if (length < 2u || count - length < 2u) {
+        status = LW_STATUS_INVALID_SHAPE;
+        goto cleanup;
+    }
+    edge[0] = polygon[(head + 1u) % count];
+    for (i = 1u; i < length; ++i) edge[i] = polygon[(head + 1u + i) % count];
     status = lw_crop_resample_edge(edge, length, top, samples);
     if (status != LW_STATUS_OK) goto cleanup;
     length = count - length;
-    for (i = 0u; i < length; ++i) edge[i] = polygon[(head + count - i) % count];
+    edge[0] = polygon[head];
+    for (i = 1u; i < length; ++i) edge[i] = polygon[(head + count - i) % count];
     status = lw_crop_resample_edge(edge, length, bottom, samples);
     if (status != LW_STATUS_OK) goto cleanup;
     /* Orient both curves left to right and put the visually higher one first. */

@@ -221,8 +221,9 @@ static const char* table_tag(uint32_t id, char attribute[16]) {
     };
     if (id < 10u) return tags[id];
     if (id == 48u) return "<td></td>";
+    if (id >= 49u) return "";
     (void)snprintf(attribute, 16u, " %s=\"%u\"", id < 29u ? "colspan" : "rowspan",
-                   (unsigned)(id < 29u ? id - 8u : id - 27u));
+                   (unsigned)(uint8_t)(id < 29u ? id - 8u : id - 27u));
     return attribute;
 }
 
