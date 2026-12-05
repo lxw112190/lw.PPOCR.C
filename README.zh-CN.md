@@ -2,32 +2,65 @@
 
 [English](README.md) | 简体中文
 
-`lw.PPOCR.C` 是一个面向 PP-OCR 的轻量级纯 C 推理运行时。部署端不依赖
-Python、OpenCV、ONNX Runtime、OpenVINO、TensorRT 或 protobuf，适合将文字识别能力
-集成到桌面软件、嵌入式程序、本地服务和其他对依赖体积敏感的场景。
+轻量级纯 C OCR 运行时，支持 PP-OCRv6 Tiny、Small、Medium，以及多语言识别与文档处理。
+原生运行时可直接加载项目支持的官方 ONNX 模型，也兼容 LWM。部署时无需 Python、
+OpenCV 或 ONNX Runtime。[ONNX 加载范围](docs/onnx-runtime.md)
 
-> 本项目不是通用 ONNX 推理框架。当前目标是可靠、高效地运行官方 ONNX 或兼容 LWM 格式的
-> PP-OCRv6 Tiny、Small 和 Medium；Tiny 为默认模型，Small/Medium 为可选 preview。
+## 快速开始
 
-v1.2.0 源码已支持 C Runtime **直接加载仓库中的官方 ONNX**，不需要部署 Python、
-protobuf 或 ONNX Runtime。加载时转换为既有内部 IR，复用原来的执行器和优化后端；
-LWM 加载保持兼容。详见[直接加载 ONNX](docs/onnx-runtime.md)，不要将这项新能力
-理解为旧版已发布二进制也能加载 ONNX。
+| 我想做什么 | 从这里开始 |
+|---|---|
+| 双击体验基础 OCR | 从 [GitHub Releases](https://github.com/lxw112190/lw.PPOCR.C/releases) 下载 `*-ocr-demo.html`，在浏览器打开 |
+| 体验新版文档处理 | 启动 [WinForms 文档工具](examples/csharp-document-winforms/README.md)，先选模式，再点「加载样图」和「运行」 |
+| 集成到现有程序 | 查看 [C API](docs/c-api.md) 或[命令行示例](#c-命令行完整-ocr) |
 
-## v1.2.2
+Windows x64 源码体验需要 .NET 10 SDK、CMake、Visual Studio C++ 工具和 Git LFS。
+在仓库根目录执行以下命令。首次获取模型和样图需要联网，识别在本机运行。
 
-本补丁版优化 ARM64 原生完整 OCR。NEON 的 1×1、常规 2×2 和 stride-2 3×3 卷积
-按空间分块，深度卷积也得到加速。REC 按实际参与的行 worker 分配线程预算。
-详见 [v1.2.2 发布说明](docs/release-notes-v1.2.2.md)和
-[发布检查清单](docs/release-readiness-v1.2.2.md)。
+```powershell
+git lfs pull
+python -m pip install -r requirements-converter.txt
+.\examples\csharp-document-winforms\Start-Demo.ps1 -FetchSamples
+```
 
-tag 发行的 Tiny/Small 现代 HTML 和 SDK 使用 compiled SIMD128、Pointwise 2×16
-和 REC lazy fallback；Medium 浏览器与 Node 包保持 canonical，Legacy 保持 scalar。
-`LW_WASM_COMPILED_REC` 全局默认仍为 OFF；细分 REC 宽度、实验 FFN tiling 不进入发行配置。
+## v1.3.0 · 文档处理与多语言 OCR
 
-本稳定版对 Tiny 模型承诺冻结的 C ABI v1 和 WASM Host ABI v1。Tiny 是唯一纳入稳定
-支持范围的模型；Small 和 Medium 仍作为可选 Preview 变体，通过独立 Runtime Model
-Pack 与自包含浏览器文件提供。LWM v0.1 仍是内部 Preview 格式。
+本次升级把原生 C Runtime 的能力扩展到整页文档处理，新增 **17 个 ONNX 模型**和一个
+**Windows x64 WinForms 文档体验工具**，可以离线体验以下功能。
+
+| 功能 | 使用模型 | 输出 |
+|---|---|---|
+| 基础 OCR | PP-OCRv6 Tiny / Small / Medium 的 DET 和 REC，按需使用共享 CLS | 文字、置信度、检测框 |
+| [整页扶正](models/extensions/README.md#document-orientation) | PP-LCNet_x1_0_doc_ori | 0° / 90° / 180° / 270° 整页方向 |
+| [版面分析](models/extensions/README.md#page-layout-analysis) | PP-DocLayoutV3 | 区域类别、阅读顺序和多边形 |
+| [表格分类与转 HTML](models/extensions/README.md#table-structure-and-text) | PP-LCNet_x1_0_table_cls 分类；SLANet_plus 解析结构，搭配 OCR 填字 | 有线或无线、单元格、合并结构及 HTML |
+| [文档展平](models/extensions/README.md#document-unwarping) | UVDoc | 与原图同尺寸的展平图，可继续 OCR |
+| [印章文字识别与效果图](models/extensions/README.md#seal-text-detection) | PP-OCRv4_mobile_seal_det 检测，搭配所选 REC | 印章文字轮廓、校正后的文字识别结果 |
+| [11 种 PP-OCRv5 语言模型](models/extensions/multilingual.md) | 按语言或文字选择 REC，使用配套字典 | UTF-8 文本 |
+
+| 入口 | 本版覆盖 |
+|---|---|
+| 原生 C API | 17 个扩展模型，含表格分类和结构识别 |
+| 新 WinForms 文档工具 | 从源码启动，提供七种体验模式 |
+| 已有便携 WinForms、离线 HTML 和 SDK | 继续提供 PP-OCRv6 基础 OCR |
+
+### 实测效果
+
+**版面分析。** 蓝框标出文档区域，右侧列出类别、置信度和阅读顺序。样图共检出 13 个区域。
+
+![WinForms 版面分析，左侧显示页面的区域轮廓，右侧列出类别和阅读顺序](docs/images/document-winforms-layout.png)
+
+**表格转 HTML。** 左侧是无线表格原图，右侧是 SLANet_plus 与 EnglishV5 的实际导出结果。
+在 WinForms 选择「表格转 HTML」和 `en`，加载样图后点击「运行」和「保存 HTML」。
+
+![无线表格原图与实际导出的 HTML，对照可见 6 行 4 列及合计 235.80](docs/images/document-table-html.png)
+
+[样图来源（SimdPaddleOCR）](https://github.com/sdcb/SimdPaddleOCR/tree/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3) · [原生 API、模型与验证结果](models/extensions/README.md)
+
+## 下载与兼容性
+
+C ABI v1 与 WASM Host ABI v1 的稳定范围继续以 Tiny 为准。Small、Medium 和新文档扩展
+按各自验证范围使用。上一版 ARM64 优化见 [v1.2.2 发布说明](docs/release-notes-v1.2.2.md)。
 
 请从 [GitHub Releases](https://github.com/lxw112190/lw.PPOCR.C/releases) 按用途下载：
 
@@ -37,7 +70,7 @@ Pack 与自包含浏览器文件提供。LWM v0.1 仍是内部 Preview 格式。
 | 体验更大浏览器模型 | `*-ocr-demo-small.html` / `*-ocr-demo-medium.html` | Preview 附属产物；Small 按需选择；Medium 桌面优先 |
 | 网页集成 OCR | `*-web-sdk.js` / `*-web-sdk-small.js` / `*-web-sdk-medium.js` | `LwPpocr` API 相同，内嵌模型不同 |
 | 原生 C/C++ | `*-windows-x64-msvc.zip` / `*-linux-x86_64.tar.gz` | 默认内置 Tiny |
-| 直接测试 C# WinForms | `*-winforms-windows-x64-net48.zip` | Windows 10/11 x64、.NET Framework 4.8，内置三模型 |
+| 直接测试基础 OCR WinForms | `*-winforms-windows-x64-net48.zip` | Windows 10/11 x64、.NET Framework 4.8，内置三模型 |
 | Android ARM64 | `*-android-arm64.aar` / `*-android-arm64-demo.apk` | Preview 附属产物；`arm64-v8a`、`minSdk 21`、Tiny |
 | 桌面 Java/JNI | `*-java-jni-windows-x64.zip` / `*-java-jni-linux-x64.tar.gz` / `*-java-jni-macos-arm64.tar.gz` | Preview 附属产物；Java 8+ 控制台接入 |
 | Node.js | `*-node-wasm.zip` | Node 18+ 原始 WASM 包，Tiny |
@@ -47,8 +80,8 @@ Pack 与自包含浏览器文件提供。LWM v0.1 仍是内部 Preview 格式。
 其他主要产物使用同名 `.sha256`。不要混用不同 Release 的二进制、SDK、模型或字典。
 从 `0.1.x` 升级时应整体替换同一版本的配套文件，并重新编译 Native/Managed 调用方，
 因为 LWM 仍是内部 Preview 格式。详见[开发包说明](docs/package.md)和
-[模型选型矩阵](docs/supported-models.md)。正式版门槛见
-[v1.2.2 发布准备清单](docs/release-readiness-v1.2.2.md)。
+[模型选型矩阵](docs/supported-models.md)。本版变更见 [v1.3.0 发布说明](docs/release-notes-v1.3.0.md)，
+发行验证见[发布检查清单](docs/release-readiness-v1.3.md)。
 已批准的 1.0 稳定范围记录在
 [`ci/stable-release-scope.json`](ci/stable-release-scope.json)；Small、Medium、
 Android、Java/JNI、ARM64 和 LoongArch64 仍明确标记为 Preview。
@@ -422,6 +455,7 @@ HTTP Demo 和正式发布包均不链接、加载或携带 OpenCV。
 ## 进一步阅读
 
 - [架构和兼容性边界](docs/architecture.md)
+- [WinForms 文档与多语言体验工具](examples/csharp-document-winforms/README.md)
 - [原生文档与多语言扩展](models/extensions/README.md)
 - [模型支持状态](docs/supported-models.md)
 - [PP-OCRv6 Small 分析](docs/ppocrv6-small-analysis.md)

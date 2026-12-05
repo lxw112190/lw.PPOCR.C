@@ -260,18 +260,18 @@ tests the final files, then stages them flat with SHA-256 identity checks.
 The tagged Release includes the `*-winforms-windows-x64-net48.zip` portable
 Demo with three embedded model directories. It requires Windows 10/11 x64
 and .NET Framework 4.8. Build audit reports are retained in CI.
-[v1.2.2 checklist](release-readiness-v1.2.2.md)
+[v1.3.0 checklist](release-readiness-v1.3.md)
 
 Pushing a tag whose base version matches the CMake project version starts the
 release workflow. Stable and prerelease suffixes are accepted. Before creating
 the stable release, run `python -m unittest tests.test_versioning` and
-`python tools/check_release_readiness.py --mode stable --version 1.2.2`. Then
+`python tools/check_release_readiness.py --mode stable --version 1.3.0`. Then
 create an annotated tag:
 
 ```bash
-git tag -a v1.2.2 -m "lw.PPOCR.C v1.2.2: ARM64 native OCR performance"
-git show --no-patch v1.2.2
-git push origin v1.2.2
+git tag -a v1.3.0 -m "lw.PPOCR.C v1.3.0: native document processing and multilingual OCR"
+git show --no-patch v1.3.0
+git push origin v1.3.0
 ```
 
 Do not replace or move an existing public tag. If a release must be corrected,

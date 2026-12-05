@@ -2,38 +2,72 @@
 
 [简体中文](README.zh-CN.md) | English
 
-Lightweight pure-C inference runtime for PP-OCR.
+A lightweight pure-C OCR runtime for PP-OCRv6 Tiny, Small, and Medium, with
+multilingual recognition and document processing. The native runtime loads
+supported official ONNX models and remains compatible with LWM. Deployment
+requires no Python, OpenCV, or ONNX Runtime. [ONNX model support](docs/onnx-runtime.md)
 
-`lw.PPOCR.C` runs PP-OCR without Python, OpenCV, ONNX Runtime, OpenVINO,
-TensorRT, protobuf, or any other deployment-time runtime dependency.
+## Quick start
 
-> This is not a general-purpose ONNX Runtime.
+| I want to | Start here |
+|---|---|
+| Try offline OCR | Download `*-ocr-demo.html` from [GitHub Releases](https://github.com/lxw112190/lw.PPOCR.C/releases) and open it in your browser |
+| Try document processing | Launch the [WinForms document demo](examples/csharp-document-winforms/README.md), select a mode, and run a sample |
+| Integrate OCR | See the [C API](docs/c-api.md) or [build and CLI examples](#build-convert-and-test) |
 
-The v1.2.0 source supports loading bundled **official ONNX files directly**
-through the unchanged C ABI, without Python/protobuf or ONNX Runtime.
-The supported PP-OCRv6 subset is normalized once to the existing internal IR;
-legacy LWM remains compatible. See [direct ONNX loading](docs/onnx-runtime.md).
-This new source capability is not a claim about older released binaries.
+The Windows x64 source demo requires the .NET 10 SDK, CMake, Visual Studio C++
+tools, and Git LFS. Run these commands from the repository root. Model and
+sample downloads require a connection. Inference runs locally.
 
-## v1.2.2
+```powershell
+git lfs pull
+python -m pip install -r requirements-converter.txt
+.\examples\csharp-document-winforms\Start-Demo.ps1 -FetchSamples
+```
 
-This patch accelerates native ARM64 full OCR with NEON spatial tiling for
-pointwise 1×1, regular 2×2, and stride-2 3×3 convolution, faster depthwise
-convolution, and a shared REC thread budget across active line workers.
-See the [v1.2.2 release notes](docs/release-notes-v1.2.2.md) and
-[release checklist](docs/release-readiness-v1.2.2.md).
+## v1.3.0 · Documents and multilingual OCR
 
-Tagged Tiny/Small modern HTML and SDK assets use compiled SIMD128, Pointwise
-2×16 and lazy REC fallback. Medium browser and Node assets remain canonical;
-Legacy remains scalar. `LW_WASM_COMPILED_REC` stays OFF globally; fine REC
-widths and experimental FFN tiling are not enabled in release assets.
+The native C runtime now handles complete documents as well as cropped text
+lines. This update adds **17 ONNX models** and a **Windows x64 WinForms document
+demo** for trying the new features offline.
 
-This stable release makes PP-OCRv6 Tiny available through the frozen v1 C
-Runtime and WASM Host ABI. Tiny is the only stable model promise. Small and
-Medium remain opt-in preview variants with separate runtime model packs and
-self-contained browser files.
-The C ABI v1 and WASM Host ABI v1 are frozen for the approved Tiny-only 1.0
-scope. LWM v0.1 remains an internal Preview format.
+| Feature | Model | Output |
+|---|---|---|
+| Basic OCR | PP-OCRv6 Tiny / Small / Medium DET and REC, with optional shared CLS | Text, confidence, and detection boxes |
+| [Page orientation](models/extensions/README.md#document-orientation) | PP-LCNet_x1_0_doc_ori | 0°, 90°, 180°, or 270° page orientation |
+| [Page layout](models/extensions/README.md#page-layout-analysis) | PP-DocLayoutV3 | Region classes, reading order, and polygons |
+| [Table classification and HTML](models/extensions/README.md#table-structure-and-text) | PP-LCNet_x1_0_table_cls for classification; SLANet_plus for structure, plus OCR for cell text | Wired or wireless, cell geometry, merged cells, and HTML |
+| [Document unwarping](models/extensions/README.md#document-unwarping) | UVDoc | Same-size flattened image ready for OCR |
+| [Seal OCR and example](models/extensions/README.md#seal-text-detection) | PP-OCRv4_mobile_seal_det with the selected recognizer | Seal text contours and recognized text after rectification |
+| [11 PP-OCRv5 language models](models/extensions/multilingual.md) | Language- or script-specific REC with a matching dictionary | UTF-8 text |
+
+| Entry point | Coverage |
+|---|---|
+| Native C API | All 17 extension models, including table classification and structure |
+| New WinForms document demo | Seven demo modes, built from source |
+| Existing portable WinForms, offline HTML, and SDK | Existing PP-OCRv6 OCR |
+
+### Output examples
+
+**Page layout.** Blue outlines mark the detected regions. The result pane
+shows classes, confidence, and reading order. The demo detected 13 regions
+on this page.
+
+![WinForms layout analysis, with region outlines on the left and classes and reading order on the right](docs/images/document-winforms-layout.png)
+
+**Table to HTML.** The borderless table is on the left. On the right is the
+actual HTML exported using SLANet_plus and EnglishV5. In WinForms, select the
+table-to-HTML mode and `en`, load the sample, run OCR, and save the HTML.
+
+![Source table and exported HTML, showing six rows, four columns, and the total of 235.80](docs/images/document-table-html.png)
+
+[Sample images from SimdPaddleOCR](https://github.com/sdcb/SimdPaddleOCR/tree/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3) · [Native APIs, models, and validation](models/extensions/README.md)
+
+## Downloads and compatibility
+
+The stable C ABI v1 and WASM Host ABI v1 scope remains Tiny. Small, Medium,
+and document extensions have separate validation coverage. For the previous
+ARM64 performance update, see the [v1.2.2 release notes](docs/release-notes-v1.2.2.md).
 
 Download from [GitHub Releases](https://github.com/lxw112190/lw.PPOCR.C/releases)
 according to the integration target:
@@ -44,7 +78,7 @@ according to the integration target:
 | Try a larger browser model | `*-ocr-demo-small.html` / `*-ocr-demo-medium.html` | Preview attachments; Small is opt-in; Medium is desktop-first |
 | Embed OCR in a Web page | `*-web-sdk.js` / `*-web-sdk-small.js` / `*-web-sdk-medium.js` | Same `LwPpocr` API, different embedded models |
 | Native C/C++ | `*-windows-x64-msvc.zip` / `*-linux-x86_64.tar.gz` | Tiny is bundled by default |
-| Test C# WinForms directly | `*-winforms-windows-x64-net48.zip` | Windows 10/11 x64, .NET Framework 4.8; includes all three models |
+| Run the basic OCR WinForms demo | `*-winforms-windows-x64-net48.zip` | Windows 10/11 x64, .NET Framework 4.8; includes all three models |
 | Android ARM64 | `*-android-arm64.aar` / `*-android-arm64-demo.apk` | Preview attachment; `arm64-v8a`, `minSdk 21`, Tiny |
 | Desktop Java/JNI | `*-java-jni-windows-x64.zip` / `*-java-jni-linux-x64.tar.gz` / `*-java-jni-macos-arm64.tar.gz` | Preview attachment; Java 8+ console integration |
 | Node.js | `*-node-wasm.zip` | Raw Node 18+ WASM package, Tiny |
@@ -57,8 +91,8 @@ from different releases. When upgrading from a preview or 0.x build, replace
 the complete matching set and rebuild native/managed consumers because LWM
 remains an internal Preview format.
 See the [package guide](docs/package.md) and
-[model selection matrix](docs/supported-models.md). The stable-release gate is
-tracked in the [v1.2.2 readiness checklist](docs/release-readiness-v1.2.2.md).
+[model selection matrix](docs/supported-models.md). See the [v1.3.0 release notes](docs/release-notes-v1.3.0.md) for changes
+and the [release checklist](docs/release-readiness-v1.3.md) for verification.
 The approved stable scope is recorded in
 [`ci/stable-release-scope.json`](ci/stable-release-scope.json); Small, Medium,
 Android, Java/JNI, ARM64, and LoongArch64 remain explicitly Preview.
@@ -348,6 +382,7 @@ bundles as versioned ZIP/TAR.GZ assets when the release workflow runs.
 ## Documentation
 
 - [Supported operators and model analysis](docs/SUPPORTED_OPS_V0.md)
+- [WinForms document and multilingual demo](examples/csharp-document-winforms/README.md)
 - [Native document and multilingual extensions](models/extensions/README.md)
 - [Supported model status](docs/supported-models.md) and
   [PP-OCRv6 Small analysis](docs/ppocrv6-small-analysis.md)

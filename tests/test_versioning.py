@@ -25,7 +25,7 @@ class VersionConsistencyTest(unittest.TestCase):
 
     def test_product_metadata_uses_the_cmake_version(self) -> None:
         version = self.project_version()
-        self.assertEqual(version, "1.2.2")
+        self.assertEqual(version, "1.3.0")
 
         assembly = (
             ROOT / "examples" / "csharp-winforms" / "Properties" / "AssemblyInfo.cs"

@@ -32,6 +32,12 @@ individual manifests.
 | UVDoc | `PaddleOcrDocumentUnwarper.cs`, `PPOCRPreprocessDocument.cs` |
 | Seal detection | `SealPostprocess.cs`, `PPOCRPreprocessDocument.cs` |
 
+## PP-OCRv5 multilingual recognition
+
+See the [11-model language guide / 多语言模型指南](multilingual.md) for selection
+codes, matching dictionaries, WinForms and CLI examples, and labeled test
+samples.
+
 The orientation model and all eleven REC models import and execute through the C
 runtime and have tensor-level ONNX Runtime parity tests. The pinned PP-OCRv5
 models use the generic REC executor pending compiled-backend parity. Callers
@@ -54,6 +60,8 @@ dictionary and fixed REC width of 960. Nine matched their upstream labels
 exactly. Both fixed-width runs omitted the space before `2026` in the Korean
 sample and the same virama in the Telugu sample. SimdPaddleOCR's adaptive
 32-pixel width buckets restored the Korean space on this sample.
+
+## Document orientation
 
 The preview document orientation API accepts BGR8
 pages and returns their clockwise orientation and confidence. Its preprocessing
@@ -111,6 +119,25 @@ python tests/test_document_layout_reference.py --library path/to/lw_ppocr_c.dll 
 
 ## Seal text detection
 
+**模型与流程。** `PP-OCRv4_mobile_seal_det` 检出原图上的文字轮廓，几何校正将弧形
+文字展开为文字行，最后用所选 REC 模型和字典识别。图中实际使用 PP-OCRv6 Medium REC。
+在 WinForms 中选择「印章识别」，加载样图或自己的印章图，选择识别模型后运行。
+选择 `Tiny` 时使用 PP-OCRv6 Tiny REC。
+
+**Model and pipeline.** `PP-OCRv4_mobile_seal_det` detects text polygons in
+source coordinates. Geometric rectification flattens the curved crops before
+the selected REC model and dictionary decode them. The figure uses PP-OCRv6
+Medium REC. In WinForms, choose the seal OCR mode, load a sample or your own
+image, select the recognizer, and run. The `Tiny` option selects PP-OCRv6 Tiny REC.
+
+![印章文字检测轮廓和四行实际识别结果 / Seal text contours and four OCR outputs](../../docs/images/document-seal-ocr.png)
+
+左侧编号与右侧识别行对应，百分比为识别置信度。The numbered contours match the
+recognized lines. Percentages show recognition confidence.
+
+[样图 / Sample image](https://github.com/sdcb/SimdPaddleOCR/blob/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3/seal.png) ·
+[启动 WinForms / Launch WinForms](../../examples/csharp-document-winforms/README.md)
+
 Create the detector with `lw_seal_detector_create` and pass BGR8 pixels to
 `lw_seal_detector_detect_bgr_u8`. The callback receives each polygon and its
 confidence. Copy the vertices during the callback if they are needed later.
@@ -151,6 +178,13 @@ line starts with `eimbipatize` on the C result and `cimbipatize` on the C# resul
 Both runs used the same line orientation, with no crop rotation on this line.
 
 ## Table structure and text
+
+For wired/wireless classification, load
+`PP-LCNet_x1_0_table_cls/inference.onnx` with `lw_table_classifier_create`
+and call `lw_table_classifier_classify_bgr_u8` on a cropped BGR8 table.
+Label 0 means wired and label 1 means wireless. Release the handle with
+`lw_document_orientation_free`. SLANet_plus provides cell geometry and
+structure. The separate OCR model supplies the recognized cell text.
 
 Prepare the assets once with the Python ONNX tooling. Inference uses the C
 runtime and does not need Python or ONNX Runtime.
