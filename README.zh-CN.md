@@ -55,7 +55,7 @@ python -m pip install -r requirements-converter.txt
 
 ![无线表格原图与实际导出的 HTML，对照可见 6 行 4 列及合计 235.80](docs/images/document-table-html.png)
 
-[样图来源（SimdPaddleOCR）](https://github.com/sdcb/SimdPaddleOCR/tree/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3) · [原生 API、模型与验证结果](models/extensions/README.md)
+[原生 API、模型指南与验证结果](models/extensions/README.md)
 
 ## 下载与兼容性
 

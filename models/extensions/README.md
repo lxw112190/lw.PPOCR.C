@@ -1,36 +1,19 @@
-# Extension model assets
+# Document and multilingual model guide
 
-These model assets support feature parity with
-[SimdPaddleOCR.Models](https://github.com/sdcb/SimdPaddleOCR.Models/tree/16f58c95c418205c259272bd3f52ac0e88c4152b).
-The upstream manifests preserve model provenance and SHA-256 digests.
+Use these models with the lw.PPOCR.C native runtime. The
+[Windows document demo](../../examples/csharp-document-winforms/README.md)
+provides sample images and a graphical interface. Each model directory
+includes its own manifest.
 
-| Directory | Provenance |
+| Model directory | Use |
 | --- | --- |
-| `doc_ori` | PP-LCNet_x1_0_doc_ori ONNX converted and published by SimdPaddleOCR.Models |
-| `en_PP-OCRv5_mobile_rec` | Official PaddlePaddle ONNX extracted from the SimdPaddleOCR EnglishV5 1.0.0 NuGet resources, with the upstream dictionary and config |
-| Other `*_PP-OCRv5_mobile_rec` directories | Arabic, Cyrillic, Devanagari, East Slavic, Greek, Korean, Latin, Tamil, Telugu and Thai ONNX extracted from their SimdPaddleOCR 1.0.0 NuGet resources and checked against the upstream SHA-256 manifests |
-| `PP-LCNet_x1_0_table_cls` | SimdPaddleOCR TableClassification model. The preview C API returns label 0 for wired and 1 for wireless tables. |
-| `PP-OCRv4_mobile_seal_det` | Upstream seal text detection ONNX. The C API and PPM demo return polygons in source coordinates. |
-| `UVDoc` | Document unwarping ONNX imports and executes through the C tensor API. The BGR8 C API and OCR CLI support document unwarping. |
-| `SLANet_plus` | Table structure, cell coordinates and text-filled HTML through the C API and PPM OCR demo. |
-| `PP-DocLayoutV3` | Upstream layout model stored with Git LFS. The C ABI returns regions, reading order and masks. |
-
-## Upstream implementation references
-
-The C implementations were compared with
-[SimdPaddleOCR at `c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4`](https://github.com/sdcb/SimdPaddleOCR/tree/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/src/Sdcb.SimdPaddleOCR).
-The reference source uses Apache-2.0. Model origins and checksums are in the
-individual manifests.
-
-| Feature | SimdPaddleOCR reference files |
-| --- | --- |
-| Document orientation | `PaddleOcrDocumentOrientationClassifier.cs`, `PPOCRPreprocessDocument.cs` |
-| PP-OCRv5 recognition | `PaddleOcrRecognizer.cs`, `PaddleOcrBidi.cs` |
-| Layout | `LayoutPostprocess.cs`, `PPOCRPreprocessDocument.cs` |
-| Table classification | `PaddleOcrTableClassifier.cs`, `PPOCRPreprocessDocument.cs` |
-| Table structure and text | `PaddleOcrTableStructureRecognizer.cs`, `TableStructurePostprocess.cs`, `PPOCRPreprocessDocument.cs` |
-| UVDoc | `PaddleOcrDocumentUnwarper.cs`, `PPOCRPreprocessDocument.cs` |
-| Seal detection | `SealPostprocess.cs`, `PPOCRPreprocessDocument.cs` |
+| `doc_ori` | Classify the orientation of an entire page for correction |
+| `*_PP-OCRv5_mobile_rec` | Choose one of [11 language or script recognizers](multilingual.md) with its matching dictionary |
+| `PP-DocLayoutV3` | Find layout regions, reading order, and masks. Fetch this ONNX through Git LFS. |
+| `PP-LCNet_x1_0_table_cls` | Classify wired and wireless tables |
+| `SLANet_plus` | Extract cell geometry and table structure for HTML export |
+| `UVDoc` | Flatten curved documents to a same-size BGR8 image |
+| `PP-OCRv4_mobile_seal_det` | Detect seal text polygons for rectification and recognition |
 
 ## PP-OCRv5 multilingual recognition
 
@@ -47,32 +30,25 @@ All eleven languages have labeled smoke tests that exercise full OCR with the
 shared line orientation model. Line orientation can still misclassify individual
 words and short lines.
 
-ArabicV5 recognition returns logical UTF-8 text order. The C implementation
-adapts the implicit bidirectional reordering in
-[SimdPaddleOCR PaddleOcrBidi.cs](https://github.com/sdcb/SimdPaddleOCR/blob/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/src/Sdcb.SimdPaddleOCR/PaddleOcrBidi.cs)
-under Apache-2.0. The full OCR regression uses the upstream
-[Arabic sample](https://github.com/sdcb/SimdPaddleOCR/blob/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3/rec/arabic.png),
-scaled by 2 and padded before storing it as compressed PPM for the DET regression.
+ArabicV5 returns UTF-8 in logical reading order. The full-image regression
+tests the same recognition flow with DET and shared line orientation.
 
 On Windows x64, all 11 upstream cropped line samples produced identical text
-in C and SimdPaddleOCR at `c24efb0` when both used the same BGR pixels, ONNX,
+in C and the [C# reference](#sources-and-comparison-baseline) with the same BGR pixels, ONNX,
 dictionary and fixed REC width of 960. Nine matched their upstream labels
 exactly. Both fixed-width runs omitted the space before `2026` in the Korean
-sample and the same virama in the Telugu sample. SimdPaddleOCR's adaptive
-32-pixel width buckets restored the Korean space on this sample.
+sample and the same virama in the Telugu sample. The reference’s adaptive 32-pixel width buckets restored the Korean space on this sample.
 
 ## Document orientation
 
 The preview document orientation API accepts BGR8
-pages and returns their clockwise orientation and confidence. Its preprocessing
-follows SimdPaddleOCR.Models `tools/convert-orientation.py` at the revision
-linked above.
+pages and returns their clockwise orientation and confidence.
 
 Pass the orientation model as the last argument after the REC width to
 `lw-ocr-ppm` to classify, straighten, and recognize a page. The quadrilaterals
 are returned in the source image with their corners kept in upright reading
-order. The reported page orientation is independent of line-level CLS. The C and
-SimdPaddleOCR `c24efb0` classifiers agreed on all four rotations of the same
+order. The reported page orientation is independent of line-level CLS. The C runtime
+and the C# reference agreed on all four rotations of the same
 non-square BGR sample, with a maximum score difference of 0.00026. The C
 `native_onnx_import` test checks that all four rotations preserve the 16 OCR
 lines and map quadrilaterals back to the source image.
@@ -100,8 +76,8 @@ order and the source-pixel bounding box. Use `--layout-polygons` to append the
 mask outline in source pixels. C callers can extract the same outline with
 `lw_document_layout_mask_polygon`.
 
-On the upstream `test/assets/v3/layout.jpg` page at SimdPaddleOCR `c24efb0`,
-C and C# returned the same 13 region classes, reading-order values, and integer
+On the `layout.jpg` test page, C and the C# reference returned the same
+13 region classes, reading-order values, and integer
 boxes for the same BGR pixels and ONNX model. The maximum score difference was
 0.000037. Nine polygons had identical raster masks. The four paragraph-title
 polygons differed by one pixel on the right and bottom edges, with pixel IoU of
@@ -135,7 +111,6 @@ image, select the recognizer, and run. The `Tiny` option selects PP-OCRv6 Tiny R
 左侧编号与右侧识别行对应，百分比为识别置信度。The numbered contours match the
 recognized lines. Percentages show recognition confidence.
 
-[样图 / Sample image](https://github.com/sdcb/SimdPaddleOCR/blob/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3/seal.png) ·
 [启动 WinForms / Launch WinForms](../../examples/csharp-document-winforms/README.md)
 
 Create the detector with `lw_seal_detector_create` and pass BGR8 pixels to
@@ -157,7 +132,7 @@ C callers can pass each detected polygon to `lw_seal_rectify_bgr_u8`, then pass
 the returned packed image to `lw_recognizer_recognize_bgr_u8`.
 
 On Windows x64 the [PaddleOCR demo image](https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/seal_text_det.png)
-(640 脳 640, SHA-256 `be29cb91999450742958c62ead08f93825b92e5fa4290c063cc7991259da6c24`)
+(640 × 640, SHA-256 `be29cb91999450742958c62ead08f93825b92e5fa4290c063cc7991259da6c24`)
 produced four seal text polygons. An independent run with the same ONNX in
 ONNX Runtime, using OpenCV contour approximation and Clipper round expansion
 following the [PaddleOCR DB reference](https://github.com/PaddlePaddle/PaddleOCR/blob/main/ppocr/postprocess/db_postprocess.py),
@@ -167,8 +142,8 @@ so vertex counts and confidence scores can differ from the reference.
 
 ## Document unwarping reference
 
-With the same UVDoc model and 1100 x 708 BGR pixels from the
-[SimdPaddleOCR unwarp sample](https://github.com/sdcb/SimdPaddleOCR/blob/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3/unwarp.jpg),
+With the same UVDoc model and 1100 × 708 BGR pixels from the
+`unwarp.jpg` test image,
 the Windows x64 C and C# outputs preserve the source size. Their mean absolute
 channel error is 0.006 on the 0–255 scale. No channel differs by more than one
 level. The converters both truncate the scaled FP32 result. Feeding both
@@ -203,8 +178,8 @@ produced 17 OCR lines and text-filled HTML on Windows x64. This smoke test
 covers the combined pipeline. Table structure and cell accuracy still require
 annotated evaluation.
 
-With the same SLANet_plus assets and BGR input, SimdPaddleOCR `c24efb0` and
-the Windows x64 C demo produced identical row and cell tags for the upstream
+With the same SLANet_plus assets and BGR input, the Windows x64 C demo and
+the C# reference produced identical row and cell tags for the
 wired and wireless fixtures. The wired example has 13 cells, including a cell
 with `colspan="4"`. The wireless example has 24 cells. This comparison covers
 the table structure and merge attributes. With the same C OCR lines and source
@@ -225,6 +200,34 @@ With UVDoc active, OCR coordinates refer to the flattened image.
 
 The [PaddleOCR UVDoc demo photograph](https://paddle-model-ecology.bj.bcebos.com/paddlex/imgs/demo_image/doc_test.jpg)
 (SHA-256 `782cc71a2730020ea8da815de3e40a964b7f150c183d1f8c01dd211de9dcbcc4`)
-was resized to 640 脳 412 and tested with PP-OCRv6 Tiny at REC width 960.
+was resized to 640 × 412 and tested with PP-OCRv6 Tiny at REC width 960.
 The CLI returned 54 lines before unwarping and 50 after it. This smoke test
 validates execution and coordinate labeling. Accuracy requires a transcript.
+
+## Sources and comparison baseline
+
+The model manifests record the PaddlePaddle source revisions and SHA-256
+checksums. The extension assets were obtained through the model packages
+cataloged in [SimdPaddleOCR.Models at `16f58c95`](https://github.com/sdcb/SimdPaddleOCR.Models/tree/16f58c95c418205c259272bd3f52ac0e88c4152b).
+The 11 PP-OCRv5 ONNX models and their matching dictionaries were taken from
+the corresponding 1.0.0 model packages. The document orientation ONNX was
+prepared using the model project's `tools/convert-orientation.py`.
+
+The C# comparison baseline is
+[SimdPaddleOCR at `c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4`](https://github.com/sdcb/SimdPaddleOCR/tree/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/src/Sdcb.SimdPaddleOCR).
+Model and source attribution is recorded in
+[Third-party notices](../../THIRD-PARTY-NOTICES.md). The pinned
+[sample directory](https://github.com/sdcb/SimdPaddleOCR/tree/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3)
+contains the layout, table, seal, and unwarping inputs. The Arabic regression
+fixture is based on `rec/arabic.png` from the same directory, scaled by 2 and
+padded for full-image OCR.
+
+| Feature | Reference files |
+| --- | --- |
+| Document orientation | `PaddleOcrDocumentOrientationClassifier.cs`, `PPOCRPreprocessDocument.cs` |
+| PP-OCRv5 recognition | `PaddleOcrRecognizer.cs`, `PaddleOcrBidi.cs` |
+| Layout | `LayoutPostprocess.cs`, `PPOCRPreprocessDocument.cs` |
+| Table classification | `PaddleOcrTableClassifier.cs`, `PPOCRPreprocessDocument.cs` |
+| Table structure and text | `PaddleOcrTableStructureRecognizer.cs`, `TableStructurePostprocess.cs`, `PPOCRPreprocessDocument.cs` |
+| UVDoc | `PaddleOcrDocumentUnwarper.cs`, `PPOCRPreprocessDocument.cs` |
+| Seal detection | `SealPostprocess.cs`, `PPOCRPreprocessDocument.cs` |

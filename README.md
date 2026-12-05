@@ -61,7 +61,7 @@ table-to-HTML mode and `en`, load the sample, run OCR, and save the HTML.
 
 ![Source table and exported HTML, showing six rows, four columns, and the total of 235.80](docs/images/document-table-html.png)
 
-[Sample images from SimdPaddleOCR](https://github.com/sdcb/SimdPaddleOCR/tree/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4/test/assets/v3) · [Native APIs, models, and validation](models/extensions/README.md)
+[Native APIs, model guide, and validation](models/extensions/README.md)
 
 ## Downloads and compatibility
 

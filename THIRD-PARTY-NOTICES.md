@@ -28,13 +28,20 @@ graph/shader backend or link a protobuf library. Model bytes and upstream
 licenses are unchanged. Small/Medium assets use the same PaddleOCR model
 license as Tiny.
 
-## SimdPaddleOCR Arabic recognition reference
+## Document OCR models, samples, and implementation references
+
+The document and multilingual models originate from PaddlePaddle. Source
+revisions and checksums are recorded in `models/extensions/*/manifest.json`.
+The [extension model guide](models/extensions/README.md#sources-and-comparison-baseline)
+records the distribution sources and pinned C# comparison baseline.
 
 The C recognizer adapts the implicit bidirectional reordering algorithm from
-SimdPaddleOCR at commit `c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4`
-(`src/Sdcb.SimdPaddleOCR/PaddleOcrBidi.cs`). The Arabic recognition fixture is derived from `test/assets/v3/rec/arabic.png` from the same
-revision. Both are from the Apache-2.0 upstream repository. See
-`licenses/PaddleOCR-models-APACHE-2.0.txt` for the Apache License 2.0 text.
+`src/Sdcb.SimdPaddleOCR/PaddleOcrBidi.cs` in
+[SimdPaddleOCR at `c24efb0`](https://github.com/sdcb/SimdPaddleOCR/tree/c24efb0f1e2ddc9d5ecdf251b3b1d448c996f3b4).
+That Apache-2.0 repository also contains the test inputs used for the
+documentation figures (`test/assets/v3/layout.jpg`, `table-wireless.png`,
+and `seal.png`) and the Arabic recognition fixture (`rec/arabic.png`).
+See `licenses/PaddleOCR-models-APACHE-2.0.txt` for the Apache License 2.0 text.
 
 ## Converter-only Python dependencies
 
