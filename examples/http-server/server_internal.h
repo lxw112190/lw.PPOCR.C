@@ -11,7 +11,6 @@
 #endif
 #define CPPHTTPLIB_THREAD_POOL_COUNT LW_HTTP_THREAD_POOL_COUNT
 
-#include "httplib.h"
 #include "lw_infer.h"
 
 #include <cstdint>
@@ -20,6 +19,12 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+namespace httplib {
+class Server;
+struct Request;
+struct Response;
+}
 
 namespace lw_http {
 

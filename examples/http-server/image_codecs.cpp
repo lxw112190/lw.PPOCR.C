@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #if defined(LW_HTTP_HAS_WEBP)
 #include <webp/decode.h>
@@ -34,6 +35,10 @@
 #include <tiffio.h>
 #endif
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <wincodec.h>
 #endif
 

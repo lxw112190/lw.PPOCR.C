@@ -1,4 +1,5 @@
 #include "server_internal.h"
+#include "httplib.h"
 
 extern "C" {
 #include "cpu_features.h"
