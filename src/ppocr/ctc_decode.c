@@ -423,6 +423,102 @@ uint32_t lw_rec_dictionary_max_label_byte_count(const lw_rec_dictionary* diction
     return maximum;
 }
 
+/* One bit per Unicode scalar makes even long lists independent of dictionary size. */
+static lw_status unicode_set(const char* list, uint8_t** out) {
+    const uint8_t* bytes = (const uint8_t*)list;
+    size_t length;
+    size_t at = 0u;
+    if (list == NULL) return LW_STATUS_OK;
+    length = strlen(list);
+    if (length > LW_REC_MAX_DICTIONARY_SIZE ||
+        !utf8_valid(bytes, (uint32_t)length)) return LW_STATUS_INVALID_ARGUMENT;
+    *out = (uint8_t*)calloc(0x110000u / 8u, 1u);
+    if (*out == NULL) return LW_STATUS_OUT_OF_MEMORY;
+    while (at < length) {
+        uint8_t size;
+        uint32_t cp = read_codepoint(bytes + at, &size);
+        (*out)[cp / 8u] |= (uint8_t)(1u << (cp % 8u));
+        at += size;
+    }
+    return LW_STATUS_OK;
+}
+
+static int label_allowed(const uint8_t* label, uint32_t length,
+                         const uint8_t* allow, const uint8_t* block) {
+    uint32_t offset = 0u;
+    while (offset < length) {
+        uint8_t size;
+        uint32_t cp = read_codepoint(label + offset, &size);
+        unsigned bit = 1u << (cp % 8u);
+        if ((allow != NULL && (allow[cp / 8u] & bit) == 0u) ||
+            (block != NULL && (block[cp / 8u] & bit) != 0u)) return 0;
+        offset += size;
+    }
+    return 1;
+}
+
+lw_status lw_rec_dictionary_filter(const lw_rec_dictionary* dictionary,
+                                   const char* allowed, const char* blocked,
+                                   uint8_t** out_mask, lw_error* error) {
+    static const uint8_t space = ' ';
+    uint8_t* allow = NULL;
+    uint8_t* block = NULL;
+    uint8_t* mask;
+    uint32_t i;
+    lw_status status;
+    *out_mask = NULL;
+    if (blocked != NULL && *blocked == '\0') blocked = NULL;
+    if (allowed == NULL && blocked == NULL) return LW_STATUS_OK;
+    status = unicode_set(allowed, &allow);
+    if (status == LW_STATUS_OK) status = unicode_set(blocked, &block);
+    if (status == LW_STATUS_OK) {
+        mask = (uint8_t*)malloc(lw_rec_dictionary_class_count(dictionary));
+        if (mask == NULL) {
+            status = LW_STATUS_OUT_OF_MEMORY;
+        } else {
+            mask[0] = 1u; /* The CTC blank must remain an eligible separator. */
+            for (i = 0u; i < dictionary->entry_count; ++i) {
+                mask[i + 1u] = (uint8_t)(
+                    dictionary->lengths[i] != 0u &&
+                    label_allowed(dictionary->bytes + dictionary->offsets[i],
+                                  dictionary->lengths[i], allow, block));
+            }
+            mask[dictionary->entry_count + 1u] =
+                (uint8_t)label_allowed(&space, 1u, allow, block);
+            *out_mask = mask;
+        }
+    }
+    free(block);
+    free(allow);
+    if (status != LW_STATUS_OK)
+        lw_set_error(error, status, "unable to prepare UTF-8 CTC character filter");
+    return status;
+}
+
+lw_status lw_rec_filter_probabilities(float* probabilities, uint32_t steps,
+                                      uint32_t classes, const uint8_t* mask) {
+    uint32_t step;
+    for (step = 0u; step < steps; ++step) {
+        float* row = probabilities + (size_t)step * classes;
+        double sum = 0.0;
+        uint32_t cls;
+        for (cls = 0u; cls < classes; ++cls) {
+            if (mask[cls] == 0u) {
+                row[cls] = 0.0f;
+            } else {
+                if (!isfinite(row[cls]) || row[cls] < 0.0f) return LW_STATUS_INVALID_ARGUMENT;
+                sum += row[cls];
+            }
+        }
+        if (sum == 0.0) {
+            row[0] = 1.0f;
+        } else {
+            for (cls = 0u; cls < classes; ++cls) row[cls] = (float)(row[cls] / sum);
+        }
+    }
+    return LW_STATUS_OK;
+}
+
 static lw_status decode_pass(const lw_rec_dictionary* dictionary, const float* probabilities,
                              uint32_t time_steps, uint32_t class_count, char* text_utf8,
                              uint64_t text_capacity, uint64_t* text_bytes, float* score,

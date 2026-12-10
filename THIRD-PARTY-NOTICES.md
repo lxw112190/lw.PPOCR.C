@@ -41,6 +41,9 @@ The C recognizer adapts the implicit bidirectional reordering algorithm from
 That Apache-2.0 repository also contains the test inputs used for the
 documentation figures (`test/assets/v3/layout.jpg`, `table-wireless.png`,
 and `seal.png`) and the Arabic recognition fixture (`rec/arabic.png`).
+The PP-DocLayoutV4 reading-order and region-rectification implementation
+follows PaddleX and the Apache-2.0 implementation in
+[SimdPaddleOCR v3.0.0](https://github.com/sdcb/SimdPaddleOCR/tree/v3.0.0).
 See `licenses/PaddleOCR-models-APACHE-2.0.txt` for the Apache License 2.0 text.
 
 ## Converter-only Python dependencies

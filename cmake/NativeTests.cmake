@@ -753,12 +753,27 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
             --inspect "$<TARGET_FILE:lwm-inspect>"
             --rec-driver "$<TARGET_FILE:rec-graph-driver>"
             --ocr-driver "$<TARGET_FILE:lw-ocr-ppm>"
+            --recognize-cli "$<TARGET_FILE:lw-recognize-ppm>"
             --root "${CMAKE_CURRENT_SOURCE_DIR}"
             --sample "${LW_PPOCR_C_DET_DEMO_PPM}"
             ${LW_ONNX_WIDTH_TEST_ARGS}
             --report "${CMAKE_CURRENT_BINARY_DIR}/onnx-import-report.json")
     set_tests_properties(native_onnx_import PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 600)
+    add_test(NAME document_layout_v4_geometry
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_document_layout_v4_reference.py"
+            --library "$<TARGET_FILE:lw_ppocr_c_shared>")
+    option(LW_TEST_DOCUMENT_LAYOUT_V4 "Compare the official PP-DocLayoutV4 model to ONNX Runtime (requires Git LFS)" OFF)
+    if(LW_TEST_DOCUMENT_LAYOUT_V4)
+        add_test(NAME document_layout_v4_reference
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_document_layout_v4_reference.py"
+                --library "$<TARGET_FILE:lw_ppocr_c_shared>"
+                --model "${CMAKE_CURRENT_SOURCE_DIR}/models/extensions/PP-DocLayoutV4/inference.onnx"
+                --sample "${CMAKE_CURRENT_SOURCE_DIR}/models/ppocrv6-tiny/sample.jpg"
+                --driver "$<TARGET_FILE:lw-detect-ppm>"
+                --recognize "$<TARGET_FILE:lw-recognize-ppm>")
+        set_tests_properties(document_layout_v4_reference PROPERTIES TIMEOUT 300)
+    endif()
     option(LW_TEST_DOCUMENT_LAYOUT "Run the PP-DocLayoutV3 reference test (requires its Git LFS model)" OFF)
     set(LW_TEST_LAYOUT_SAMPLE "" CACHE FILEPATH "Pinned DocLayoutV3 upstream page")
     if(LW_TEST_DOCUMENT_LAYOUT)

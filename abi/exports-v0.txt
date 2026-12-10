@@ -10,6 +10,11 @@ lw_document_layout_free
 lw_document_layout_run_f32
 lw_document_layout_run_bgr_u8
 lw_document_layout_mask_polygon
+lw_document_layout_v4_create
+lw_document_layout_v4_run_f32
+lw_document_layout_v4_run_bgr_u8
+lw_document_layout_v4_regions
+lw_document_layout_v4_rectify_bgr_u8
 lw_table_structure_create
 lw_table_structure_free
 lw_table_structure_run_f32
@@ -45,6 +50,7 @@ lw_model_info_init
 lw_model_load
 lw_model_options_init
 lw_ocr_create
+lw_ocr_create_with_character_filter
 lw_ocr_free
 lw_ocr_get_info
 lw_ocr_get_reading_order
@@ -55,6 +61,7 @@ lw_ocr_run_bgr_u8
 lw_ocr_set_reading_order
 lw_recognition_result_init
 lw_recognizer_create
+lw_recognizer_create_with_character_filter
 lw_recognizer_free
 lw_recognizer_get_info
 lw_recognizer_info_init

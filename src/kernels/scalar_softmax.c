@@ -150,6 +150,39 @@ lw_status lw_ctc_greedy_softmax_contiguous_f32(const float* input, uint32_t* bes
                                                  emitted_probabilities, row_count, axis_count);
 }
 
+lw_status lw_ctc_greedy_softmax_masked_f32(const float* input, const uint8_t* mask,
+                                         uint32_t* best_indices, float* emitted_probabilities,
+                                         uint32_t row_count, uint32_t axis_count) {
+    uint32_t row, previous = 0u;
+    if (input == NULL || mask == NULL || best_indices == NULL || emitted_probabilities == NULL ||
+        row_count == 0u || axis_count == 0u || mask[0] == 0u ||
+        (uint64_t)row_count * axis_count > (uint64_t)(SIZE_MAX / sizeof(float)))
+        return LW_STATUS_INVALID_ARGUMENT;
+    for (row = 0u; row < row_count; ++row) {
+        const float* values = input + (size_t)row * axis_count;
+        float maximum = values[0];
+        uint32_t best = 0u, cls;
+        if (!isfinite(maximum)) return LW_STATUS_INVALID_ARGUMENT;
+        for (cls = 1u; cls < axis_count; ++cls) {
+            float value;
+            if (mask[cls] == 0u) continue;
+            value = values[cls];
+            if (!isfinite(value)) return LW_STATUS_INVALID_ARGUMENT;
+            if (value > maximum) { maximum = value; best = cls; }
+        }
+        best_indices[row] = best;
+        emitted_probabilities[row] = 0.0f;
+        if (best != 0u && best != previous) {
+            double sum = 0.0;
+            for (cls = 0u; cls < axis_count; ++cls)
+                if (mask[cls] != 0u) sum += expf(values[cls] - maximum);
+            emitted_probabilities[row] = (float)(1.0 / sum);
+        }
+        previous = best;
+    }
+    return LW_STATUS_OK;
+}
+
 lw_status lw_ctc_emitted_softmax_contiguous_f32(const float* input,
                                                 const uint32_t* best_indices,
                                                 float* emitted_probabilities,

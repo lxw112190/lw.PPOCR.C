@@ -180,7 +180,9 @@ def rejection_tests(inspect: Path, directory: Path) -> int:
     overflow.int32_data[0] = 256
     check("uint8-overflow", fixture(initializers=[overflow]).SerializeToString())
     bad_float = helper.make_tensor("unused", TensorProto.FLOAT, [1], [float("nan")])
-    check("nonfinite", fixture(initializers=[bad_float]).SerializeToString())
+    check("nan", fixture(initializers=[bad_float]).SerializeToString())
+    mask = helper.make_tensor("unused", TensorProto.FLOAT, [2], [float("inf"), -float("inf")])
+    check("infinite-attention-mask", fixture(initializers=[mask]).SerializeToString(), True)
     model = fixture()
     model.opset_import[0].version = 999
     check("unknown-opset", model.SerializeToString())
@@ -239,12 +241,46 @@ def verify_document_rotation(args: argparse.Namespace, directory: Path) -> list[
     return results
 
 
+def verify_character_filter(cli, directory):
+    # A globally winning glyph can underflow every allowed Softmax probability.
+    # Select against the permitted logits before Softmax and before CTC collapse.
+    logits = np.array([[
+        [0, 1000, 1, -2, 0, -1],
+        [0, 1000, 1, -2, 0, -1],
+        [5, 1000, 1, -2, 0, -1],
+        [0, 1000, 2, -2, 0, -1],
+        [0, 1000, 1, 10, 2, -1],
+    ]], dtype=np.float32)
+    graph = helper.make_graph([helper.make_node("Softmax", ["logits"], ["text"], axis=-1)],
+        "masked-ctc", [helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 3, 48, "width"])],
+        [helper.make_tensor_value_info("text", TensorProto.FLOAT, logits.shape)],
+        [onnx.numpy_helper.from_array(logits, "logits")])
+    model = directory / "masked-ctc.onnx"
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 16)]), model)
+    dictionary = directory / "masked-ctc.txt"
+    dictionary.write_text("O\n0\nA𝄞\n你\n", encoding="utf-8")
+    image = directory / "masked-ctc.ppm"
+    image.write_bytes(b"P6\n32 16\n255\n" + bytes(32 * 16 * 3))
+    command = [str(cli), str(model), str(dictionary), str(image)]
+    for flags, text in [
+        ([], "O"),
+        (["--allow-chars", "0A𝄞你", "--block-chars", "A"], "00你"),
+        (["--allow-chars", "A𝄞"], "A𝄞"),
+        (["--allow-chars", "𝄞"], ""),
+        (["--allow-chars", ""], ""),
+        (["--block-chars", "O"], "00A𝄞"),
+    ]:
+        output = run([*command, *flags])
+        assert output.splitlines()[0] == f"text={text}", (flags, output)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--inspect", type=Path, required=True)
     parser.add_argument("--fine-rec-widths", action="store_true")
     parser.add_argument("--rec-driver", type=Path, required=True)
     parser.add_argument("--ocr-driver", type=Path, required=True)
+    parser.add_argument("--recognize-cli", type=Path, required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--sample", type=Path, required=True)
     parser.add_argument("--report", type=Path)
@@ -253,6 +289,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lw-onnx-") as temporary:
         directory = Path(temporary)
         report["bounded_cases"] = rejection_tests(args.inspect, directory)
+        verify_character_filter(args.recognize_cli, directory)
         verify_grid_sample(args.rec_driver, directory)
         verify_resize_sizes(args.rec_driver, directory)
         report["slanet_encoder_max_abs"] = verify_slanet_encoder(
@@ -307,10 +344,16 @@ def main() -> int:
             image = directory / f"{language}.ppm"
             image.write_bytes(gzip.decompress(fixture_path.read_bytes()))
             rec = args.root / "models/extensions" / f"{language}_PP-OCRv5_mobile_rec"
-            output = run([str(args.ocr_driver), str(cls.with_name("det.onnx")), str(cls),
-                          str(rec / "inference.onnx"), str(rec / "dict.txt"), str(image), "320"])
+            command = [str(args.ocr_driver), str(cls.with_name("det.onnx")), str(cls),
+                       str(rec / "inference.onnx"), str(rec / "dict.txt"), str(image), "320"]
+            output = run(command)
             actual = re.findall(r"^\d+ text=(.*?) rec=", output, re.MULTILINE)
             assert actual == [expected], (language, expected, actual)
+            if language == "en":
+                filtered = run([*command, "--allow-chars", "0123456789", "--block-chars", "2"])
+                texts = re.findall(r"^\d+ text=(.*?) rec=", filtered, re.MULTILINE)
+                assert texts and "1" in "".join(texts), filtered
+                assert set("".join(texts)) <= set("013456789"), filtered
         report["labeled_language_lines"] = list(labeled_lines)
         report["models"]["cls"] = json.loads(run([str(args.inspect), str(cls)]))
         for variant in ("tiny", "small", "medium"):
@@ -347,6 +390,13 @@ def main() -> int:
                         str(model_dir / "rec.onnx"), str(dictionary), str(args.sample)])
             assert "lines=16" in text or "lines: 16" in text, text
             texts = re.findall(r"^\d+ text=(.*?) rec=", text, re.MULTILINE)
+            if variant == "tiny":
+                filtered_page = run([str(args.ocr_driver), str(model_dir / "det.onnx"), str(cls),
+                    str(model_dir / "rec.onnx"), str(dictionary), str(args.sample), "960",
+                    "--allow-chars", "0123456789", "--block-chars", "0"])
+                lines = re.findall(r"^\d+ text=(.*?) rec=", filtered_page, re.MULTILINE)
+                assert len(lines) == 16 and sum(bool(line) for line in lines) >= 3, filtered_page
+                assert set("".join(lines)) <= set("123456789"), filtered_page
             digest = hashlib.sha256("\n".join(texts).encode("utf-8")).hexdigest()
             prefix = "native-fine-" if args.fine_rec_widths and variant == "small" else "web-"
             golden = json.loads((args.root / "ci" / (prefix + "ppocrv6-" + variant + ".json"))

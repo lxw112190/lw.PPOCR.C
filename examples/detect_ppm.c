@@ -2,6 +2,7 @@
 
 /* Minimal DET example that prints source-image quadrilateral coordinates. */
 #include "ppm_image.h"
+#include "character_filter_args.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -189,6 +190,88 @@ cleanup:
     return 1;
 }
 
+static lw_status write_layout_crop(const lw_example_ppm_image* image, const lw_layout_v4_region* region,
+                                    const float deformation[5], const char* path) {
+    lw_layout_correction correction;
+    uint32_t w, h;
+    uint64_t bytes, i;
+    uint8_t* data;
+    FILE* file;
+    lw_status status = lw_document_layout_v4_rectify_bgr_u8(image->pixels, image->byte_count,
+        image->width, image->height, image->width * 3u, region, deformation, NULL, 0u,
+        &w, &h, &bytes, &correction);
+    if (status != LW_STATUS_OK) return status;
+    if (bytes == 0u) return LW_STATUS_INVALID_SHAPE;
+    data = (uint8_t*)malloc((size_t)bytes);
+    if (data == NULL) return LW_STATUS_OUT_OF_MEMORY;
+    status = lw_document_layout_v4_rectify_bgr_u8(image->pixels, image->byte_count,
+        image->width, image->height, image->width * 3u, region, deformation, data, bytes,
+        &w, &h, &bytes, &correction);
+    if (status != LW_STATUS_OK) { free(data); return status; }
+    for (i = 0u; i < bytes; i += 3u) {
+        uint8_t blue = data[i];
+        data[i] = data[i + 2u];
+        data[i + 2u] = blue;
+    }
+    file = lw_example_open_utf8(path, 1);
+    if (file == NULL) { free(data); return LW_STATUS_IO_ERROR; }
+    if (fprintf(file, "P6\n%u %u\n255\n", w, h) < 0 || fwrite(data, 1u, (size_t)bytes, file) != (size_t)bytes)
+        status = LW_STATUS_IO_ERROR;
+    if (fclose(file) != 0) status = LW_STATUS_IO_ERROR;
+    free(data);
+    if (status == LW_STATUS_OK)
+        printf("crop=%ux%u correction=%s\n", w, h, correction == LW_LAYOUT_CORRECTION_HOMOGRAPHY ?
+               "homography" : correction == LW_LAYOUT_CORRECTION_QUARTER_TURN ? "quarter-turn" : "none");
+    return status;
+}
+
+static int print_layout_v4(const char* model, const lw_example_ppm_image* image,
+                           uint32_t crop_index, const char* crop_path) {
+    lw_document_layout* layout = NULL;
+    lw_document_layout_v4_output* output = (lw_document_layout_v4_output*)malloc(sizeof(*output));
+    lw_layout_v4_region regions[LW_DOCUMENT_LAYOUT_V4_QUERIES];
+    uint32_t count, i, j;
+    lw_error error;
+    lw_status status = LW_STATUS_OUT_OF_MEMORY;
+    lw_error_init(&error);
+    if (output == NULL) goto cleanup;
+    status = lw_document_layout_v4_create(model, NULL, &layout, &error);
+    if (status != LW_STATUS_OK) goto cleanup;
+    status = lw_document_layout_v4_run_bgr_u8(layout, image->pixels, image->byte_count,
+        image->width, image->height, image->width * 3u, output, &error);
+    if (status != LW_STATUS_OK) goto cleanup;
+    status = lw_document_layout_v4_regions(output, image->width, image->height, 0.5f,
+                                            regions, LW_DOCUMENT_LAYOUT_V4_QUERIES, &count);
+    if (status != LW_STATUS_OK) goto cleanup;
+    printf("deformation roll=%.6g confidence=%.6g shear=%.6g keystone=(%.6g,%.6g)\n",
+           output->deformation[0], output->deformation[1], output->deformation[2],
+           output->deformation[3], output->deformation[4]);
+    for (i = 0u; i < count; ++i) {
+        const lw_layout_v4_region* region = &regions[i];
+        printf("class=%u score=%.6f order=", region->class_id, region->score);
+        if (region->reading_order != 0u) printf("%u", region->reading_order);
+        else putchar('-');
+        printf(" box=[%d,%d,%d,%d] polygon=[", region->bounds[0], region->bounds[1],
+               region->bounds[2], region->bounds[3]);
+        for (j = 0u; j < 4u; ++j)
+            printf("%s(%.2f,%.2f)", j == 0u ? "" : ",", region->corners[j].x, region->corners[j].y);
+        printf("] index=%u\n", i + 1u);
+    }
+    printf("regions=%u candidates=%d image=%ux%u\n", count, output->count, image->width, image->height);
+    if (crop_index > count) {
+        fprintf(stderr, "region index %u exceeds the %u listed regions\n", crop_index, count);
+        status = LW_STATUS_OUT_OF_BOUNDS;
+    } else if (crop_path != NULL) {
+        status = write_layout_crop(image, &regions[crop_index - 1u], output->deformation, crop_path);
+    }
+cleanup:
+    if (status != LW_STATUS_OK)
+        fprintf(stderr, "layout V4 failed: %s: %s\n", lw_status_string(status), error.message);
+    free(output);
+    lw_document_layout_free(layout);
+    return status == LW_STATUS_OK ? 0 : 1;
+}
+
 typedef struct seal_recognition_context {
     const lw_example_ppm_image* image;
     lw_recognizer* recognizer;
@@ -269,7 +352,8 @@ static void recognize_seal_polygon(void* opaque, const lw_polygon_point* points,
 }
 
 static int recognize_seal(lw_detector* detector, const lw_example_ppm_image* image,
-                          const char* model, const char* dictionary) {
+                          const char* model, const char* dictionary,
+                          const char* allowed, const char* blocked) {
     seal_recognition_context context = {0};
     lw_recognizer_info info;
     lw_detection_result result;
@@ -277,7 +361,8 @@ static int recognize_seal(lw_detector* detector, const lw_example_ppm_image* ima
     lw_status status;
     context.image = image;
     lw_error_init(&context.error);
-    context.status = lw_recognizer_create(model, dictionary, NULL, &context.recognizer, &context.error);
+    context.status = lw_recognizer_create_with_character_filter(model, dictionary, allowed, blocked,
+        NULL, &context.recognizer, &context.error);
     if (context.status != LW_STATUS_OK) goto cleanup;
     lw_recognizer_info_init(&info);
     context.status = lw_recognizer_get_info(context.recognizer, &info);
@@ -322,15 +407,23 @@ static int demo_main(int argc, char** argv) {
     lw_error error;
     lw_example_ppm_image image;
     lw_status status;
+    const char* allowed = NULL;
+    const char* blocked = NULL;
+    int valid_filter = lw_example_parse_character_filter(&argc, argv, 6, &allowed, &blocked);
     int seal_rec = argc == 6 && strcmp(argv[3], "--seal-rec") == 0;
     int seal = seal_rec || (argc == 4 && strcmp(argv[3], "--seal") == 0);
     int layout_polygons = argc == 4 && strcmp(argv[3], "--layout-polygons") == 0;
     int layout = layout_polygons || (argc == 4 && strcmp(argv[3], "--layout") == 0);
+    int layout_v4 = (argc == 4 || argc == 7) && strcmp(argv[3], "--layout-v4") == 0;
+    uint32_t crop_index = 0u;
     uint32_t index;
     int return_code = 1;
     memset(&image, 0, sizeof(image));
-    if (argc != 3 && !seal && !layout) {
-        fprintf(stderr, "usage: lw-detect-ppm <det-model> <image.ppm> [--seal|--layout|--layout-polygons|--seal-rec <rec-model> <dict>]\n");
+    if (!valid_filter || (!seal_rec && (allowed != NULL || blocked != NULL)) ||
+        (argc != 3 && !seal && !layout && !layout_v4) ||
+        (layout_v4 && argc == 7 && (strcmp(argv[4], "--rectify-region") != 0 ||
+                                  !lw_example_parse_positive_u32(argv[5], &crop_index)))) {
+        fprintf(stderr, "usage: lw-detect-ppm <model> <image.ppm> [--seal|--layout|--layout-polygons|--seal-rec <rec-model> <dict> [--allow-chars UTF8] [--block-chars UTF8]|--layout-v4 [--rectify-region <index> <crop.ppm>]]\n");
         return 2;
     }
     if (!lw_example_ppm_image_load_bgr(argv[2], &image) || image.width > UINT32_MAX / 3u) {
@@ -342,6 +435,10 @@ static int demo_main(int argc, char** argv) {
         return_code = print_layout(argv[1], &image, layout_polygons);
         goto cleanup;
     }
+    if (layout_v4) {
+        return_code = print_layout_v4(argv[1], &image, crop_index, argc == 7 ? argv[6] : NULL);
+        goto cleanup;
+    }
     status = seal ? lw_seal_detector_create(argv[1], &detector, &error)
                   : lw_detector_create(argv[1], NULL, &detector, &error);
     if (status != LW_STATUS_OK) {
@@ -349,7 +446,7 @@ static int demo_main(int argc, char** argv) {
         goto cleanup;
     }
     if (seal_rec) {
-        return_code = recognize_seal(detector, &image, argv[4], argv[5]);
+        return_code = recognize_seal(detector, &image, argv[4], argv[5], allowed, blocked);
         goto cleanup;
     }
     if (seal) {

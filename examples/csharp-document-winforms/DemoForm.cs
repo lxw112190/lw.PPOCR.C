@@ -9,6 +9,10 @@ internal sealed class DemoForm : Form
     private readonly ComboBox mode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 135 };
     private readonly ComboBox language = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 135 };
     private readonly CheckBox orientation = new() { Text = "整页扶正", AutoSize = true };
+    private readonly TextBox allowed = new() { PlaceholderText = "字符白名单", AccessibleName = "字符白名单", Width = 135 };
+    private readonly TextBox blocked = new() { PlaceholderText = "字符黑名单", AccessibleName = "字符黑名单", Width = 135 };
+    private readonly Label cropLabel = new() { Text = "矫正区域（0 为整页）", AutoSize = true };
+    private readonly NumericUpDown cropIndex = new() { Maximum = 300, Width = 62, AccessibleName = "待矫正区域序号" };
     private readonly Button open = new() { Text = "打开图片", AutoSize = true };
     private readonly Button sample = new() { Text = "加载样图", AutoSize = true };
     private readonly Button run = new() { Text = "运行", AutoSize = true };
@@ -34,12 +38,12 @@ internal sealed class DemoForm : Form
         ClientSize = new Size(1150, 740);
         MinimumSize = new Size(900, 500);
         BackColor = Color.White;
-        mode.Items.AddRange(new object[] { "完整 OCR", "整页方向", "版面分析", "表格分类", "表格转 HTML", "展平并识别", "印章识别" });
+        mode.Items.AddRange(new object[] { "完整 OCR", "整页方向", "版面分析 V3", "表格分类", "表格转 HTML", "展平并识别", "印章识别", "版面分析 V4" });
         language.Items.AddRange(new object[] { "Tiny", "en", "latin", "korean", "arabic", "cyrillic", "eslav", "el", "devanagari", "ta", "te", "th" });
         mode.SelectedIndex = language.SelectedIndex = 0;
         var bar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(10),
             BackColor = Color.FromArgb(246, 248, 251) };
-        bar.Controls.AddRange(new Control[] { open, sample, mode, language, orientation, run, copy, save });
+        bar.Controls.AddRange(new Control[] { open, sample, mode, language, orientation, allowed, blocked, cropLabel, cropIndex, run, copy, save });
         var split = new SplitContainer { Dock = DockStyle.Fill, Size = ClientSize, SplitterDistance = 685 };
         split.Panel1.Controls.Add(preview);
         split.Panel2.Padding = new Padding(12);
@@ -109,7 +113,11 @@ internal sealed class DemoForm : Form
     {
         var selected = (DocumentMode)mode.SelectedIndex;
         mode.Enabled = open.Enabled = sample.Enabled = !busy;
-        language.Enabled = !busy && selected is DocumentMode.Ocr or DocumentMode.Table or DocumentMode.Unwarp or DocumentMode.Seal;
+        bool hasRecognition = selected is DocumentMode.Ocr or DocumentMode.Table or DocumentMode.Unwarp or DocumentMode.Seal;
+        language.Enabled = allowed.Enabled = blocked.Enabled = !busy && hasRecognition;
+        allowed.Visible = blocked.Visible = hasRecognition;
+        cropLabel.Visible = cropIndex.Visible = selected == DocumentMode.LayoutV4;
+        cropIndex.Enabled = !busy;
         orientation.Enabled = !busy && selected == DocumentMode.Ocr;
         run.Enabled = source != null && !busy;
         save.Enabled = html != null && !busy;
@@ -131,15 +139,17 @@ internal sealed class DemoForm : Form
         var selected = (DocumentMode)mode.SelectedIndex;
         string rec = (string)language.SelectedItem!;
         bool rotate = orientation.Checked;
+        string allowList = allowed.Text, blockList = blocked.Text;
+        int crop = (int)cropIndex.Value;
         var timer = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            DemoResult result = await Task.Run(() => engine.RunAsync(input, selected, rec, rotate));
+            DemoResult result = await Task.Run(() => engine.RunAsync(input, selected, rec, rotate, allowList, blockList, crop));
             results.Text = result.Text;
             html = result.Html;
             processed = result.Preview;
             preview.Image = processed ?? source;
-            foreach (string line in result.Text.Split('\n'))
+            foreach (string line in (selected == DocumentMode.LayoutV4 && crop > 0 ? Array.Empty<string>() : result.Text.Split('\n')))
             {
                 MatchCollection matches = Regex.Matches(line, @"\((-?[0-9.]+),(-?[0-9.]+)\)");
                 if (matches.Count >= 3 && (line.Contains(" polygon=[") || line.Contains(" rec=")))

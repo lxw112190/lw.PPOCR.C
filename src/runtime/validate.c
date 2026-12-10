@@ -1,4 +1,5 @@
 #include "model_internal.h"
+#include "operator_internal.h"
 
 /*
  * Defensive parser for the on-disk LWM v0.1 format.
@@ -146,6 +147,7 @@ static uint32_t expected_param_size(uint16_t op) {
         return 8u;
     case 31u:
     case 32u:
+    case LW_OP_ARGMAX:
         return 16u;
     default:
         return 0u;
@@ -272,6 +274,10 @@ static lw_status validate_params(const uint8_t* p, uint16_t op, uint32_t size, l
         if (read_u16(p + 2u) != 0u || !isfinite(epsilon) || epsilon < 0.0f ||
             read_u32(p + 12u) != 0u)
             return fail(error, LW_STATUS_INVALID_FORMAT, "invalid LayerNormalization parameters");
+    } else if (op == LW_OP_ARGMAX) {
+        if (read_u16(p + 2u) != 0u || read_i32(p + 4u) < -8 || read_i32(p + 4u) >= 8 ||
+            read_u32(p + 8u) > 1u || read_u32(p + 12u) > 1u)
+            return fail(error, LW_STATUS_INVALID_FORMAT, "invalid ArgMax parameters");
     } else if (op == 31u) {
         if (read_u16(p + 2u) != 0u || read_u32(p + 8u) == 0u || read_u32(p + 12u) > 1u)
             return fail(error, LW_STATUS_INVALID_FORMAT, "invalid TopK parameter record");
@@ -452,7 +458,7 @@ lw_status lw_validate_lwm_v0(lw_model* model, lw_error* error) {
         uint32_t expected_size;
         uint32_t j;
         lw_status param_status;
-        if (op == 0u || op > 50u || op == 48u || input_count > LWM_V0_MAX_NODE_INPUTS || output_count == 0u ||
+        if (op == 0u || op > LW_OP_F32_MOD || op == 48u || input_count > LWM_V0_MAX_NODE_INPUTS || output_count == 0u ||
             output_count > LWM_V0_MAX_NODE_OUTPUTS || read_u16(n + 6) != 0u ||
             read_u32(n + 68) != 0u) {
             return fail(error, LW_STATUS_INVALID_FORMAT,

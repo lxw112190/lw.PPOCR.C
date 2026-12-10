@@ -29,7 +29,7 @@ typedef struct lw_example_ppm_image {
 } lw_example_ppm_image;
 
 #if defined(_WIN32)
-static FILE* lw_example_open_read_utf8(const char* path_utf8) {
+static FILE* lw_example_open_utf8(const char* path_utf8, int write) {
     int wide_count;
     wchar_t* wide_path;
     FILE* file = NULL;
@@ -43,17 +43,21 @@ static FILE* lw_example_open_read_utf8(const char* path_utf8) {
     }
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path_utf8, -1, wide_path, wide_count) >
             0 &&
-        _wfopen_s(&file, wide_path, L"rb") != 0) {
+        _wfopen_s(&file, wide_path, write ? L"wb" : L"rb") != 0) {
         file = NULL;
     }
     free(wide_path);
     return file;
 }
 #else
-static FILE* lw_example_open_read_utf8(const char* path_utf8) {
-    return fopen(path_utf8, "rb");
+static FILE* lw_example_open_utf8(const char* path_utf8, int write) {
+    return fopen(path_utf8, write ? "wb" : "rb");
 }
 #endif
+
+static FILE* lw_example_open_read_utf8(const char* path_utf8) {
+    return lw_example_open_utf8(path_utf8, 0);
+}
 
 static int lw_example_read_ppm_token(FILE* file, char* token, size_t capacity) {
     int character;

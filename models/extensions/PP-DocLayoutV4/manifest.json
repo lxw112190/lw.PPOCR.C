@@ -1,0 +1,265 @@
+{
+  "tools": {
+    "onnx": "1.22.0",
+    "onnxruntime": "1.21.0",
+    "numpy": "2.4.3",
+    "pyyaml": "6.0.2"
+  },
+  "source": {
+    "repository": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx",
+    "revision": "70eac53301e3c064b848e7c9ec89b30a6f8d65ff",
+    "files": {
+      "inference.onnx": {
+        "sha256": "88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a",
+        "bytes": 136864450
+      },
+      "inference.yml": {
+        "sha256": "12073ce49d0f7c96fc5ad5ebda2098267913b6b4a21fe453a9085765034ee408",
+        "bytes": 1482
+      }
+    },
+    "processing": "none: inference.onnx is the official export, byte for byte"
+  },
+  "model": {
+    "name": "PP-DocLayoutV4",
+    "kind": "layout",
+    "ir_version": 8,
+    "opset": {
+      "ai.onnx": 16
+    },
+    "nodes": 6759,
+    "inputs": [
+      {
+        "name": "im_shape",
+        "shape": [
+          "DynamicDimension.0",
+          2
+        ]
+      },
+      {
+        "name": "image",
+        "shape": [
+          "DynamicDimension.1",
+          3,
+          800,
+          800
+        ]
+      },
+      {
+        "name": "scale_factor",
+        "shape": [
+          "DynamicDimension.2",
+          2
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          "DynamicDimension.3",
+          10
+        ]
+      },
+      {
+        "name": "fetch_name_1",
+        "shape": [
+          "DynamicDimension.4"
+        ]
+      },
+      {
+        "name": "fetch_name_2",
+        "shape": [
+          "DynamicDimension.5",
+          300
+        ]
+      },
+      {
+        "name": "fetch_name_3",
+        "shape": [
+          "DynamicDimension.6",
+          300,
+          300
+        ]
+      },
+      {
+        "name": "fetch_name_4",
+        "shape": [
+          "DynamicDimension.7",
+          300,
+          300
+        ]
+      },
+      {
+        "name": "fetch_name_5",
+        "shape": [
+          "DynamicDimension.8",
+          5
+        ]
+      }
+    ],
+    "operators": {
+      "Constant": 2626,
+      "Identity": 1666,
+      "Unsqueeze": 305,
+      "Reshape": 283,
+      "Add": 262,
+      "Slice": 210,
+      "Mul": 159,
+      "Concat": 147,
+      "MatMul": 122,
+      "Conv": 114,
+      "BatchNormalization": 98,
+      "Shape": 96,
+      "Squeeze": 92,
+      "Transpose": 90,
+      "Relu": 82,
+      "Cast": 70,
+      "ReduceMean": 42,
+      "Sub": 42,
+      "Div": 33,
+      "Sigmoid": 33,
+      "Pow": 21,
+      "Sqrt": 21,
+      "Clip": 19,
+      "GridSample": 18,
+      "Softmax": 17,
+      "ReduceMax": 14,
+      "ReduceMin": 12,
+      "ReduceSum": 10,
+      "Expand": 6,
+      "Split": 6,
+      "Log": 6,
+      "Where": 3,
+      "Tile": 3,
+      "GatherND": 3,
+      "Resize": 2,
+      "TopK": 2,
+      "Range": 2,
+      "Max": 2,
+      "Einsum": 2,
+      "EyeLike": 2,
+      "ConstantOfShape": 2,
+      "NonZero": 2,
+      "Abs": 2,
+      "Mod": 2,
+      "Less": 2,
+      "Floor": 2,
+      "MaxPool": 1,
+      "Erf": 1,
+      "ArgMax": 1,
+      "Neg": 1
+    }
+  },
+  "labels": [
+    "abstract",
+    "algorithm",
+    "aside_text",
+    "chart",
+    "content",
+    "display_formula",
+    "doc_title",
+    "figure_title",
+    "footer",
+    "footer_image",
+    "footnote",
+    "formula_number",
+    "header",
+    "header_image",
+    "image",
+    "inline_formula",
+    "number",
+    "paragraph_title",
+    "reference",
+    "reference_content",
+    "seal",
+    "table",
+    "text",
+    "vertical_text",
+    "vision_footnote"
+  ],
+  "dictionary": null,
+  "onnxruntime_smoke": {
+    "graph_optimization": "disabled",
+    "seed": 137,
+    "inputs": {
+      "image": [
+        1,
+        3,
+        800,
+        800
+      ],
+      "im_shape": [
+        1,
+        2
+      ],
+      "scale_factor": [
+        1,
+        2
+      ]
+    },
+    "outputs": [
+      {
+        "name": "fetch_name_0",
+        "shape": [
+          300,
+          10
+        ],
+        "dtype": "float32",
+        "min": -349.23431396484375,
+        "max": 1070.1943359375,
+        "mean": 316.0933837890625
+      },
+      {
+        "name": "fetch_name_1",
+        "shape": [
+          1
+        ],
+        "dtype": "int32"
+      },
+      {
+        "name": "fetch_name_2",
+        "shape": [
+          1,
+          300
+        ],
+        "dtype": "int64"
+      },
+      {
+        "name": "fetch_name_3",
+        "shape": [
+          1,
+          300,
+          300
+        ],
+        "dtype": "float32",
+        "min": -12.783669471740723,
+        "max": 12.783669471740723,
+        "mean": 0.0
+      },
+      {
+        "name": "fetch_name_4",
+        "shape": [
+          1,
+          300,
+          300
+        ],
+        "dtype": "float32",
+        "min": -10001.7490234375,
+        "max": 3.531991958618164,
+        "mean": -34.020450592041016
+      },
+      {
+        "name": "fetch_name_5",
+        "shape": [
+          1,
+          5
+        ],
+        "dtype": "float32",
+        "min": -0.0017821862129494548,
+        "max": 0.9766121506690979,
+        "mean": 0.3469332158565521
+      }
+    ]
+  }
+}

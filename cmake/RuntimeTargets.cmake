@@ -15,6 +15,7 @@ set(LW_PPOCR_C_SOURCES
     src/ppocr/document_orientation.c
     src/ppocr/document_unwarping.c
     src/ppocr/document_layout.c
+    src/ppocr/document_layout_v4.c
     src/ppocr/slanet_decoder.c
     src/ppocr/table_structure.c
     src/ppocr/cls_preprocess.c

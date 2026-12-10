@@ -69,6 +69,7 @@ struct lw_recognizer {
     uint8_t fast_backend_disabled;
 #endif
     lw_rec_dictionary* dictionary;
+    uint8_t* character_mask;
     float* input;
     float* probabilities;
     uint32_t* best_indices;
@@ -509,7 +510,7 @@ static lw_status configure_session(lw_recognizer* recognizer, uint32_t target_wi
      * graph-output contract; official REC models use two values per step. */
     use_ctc_greedy = lw_session_supports_ctc_greedy_f32(session, time_steps, class_count);
 #if defined(LW_EXPERIMENTAL_CTC_TILED)
-    if (use_ctc_greedy) {
+    if (use_ctc_greedy && recognizer->character_mask == NULL) {
         /* Recreate the session with the internal physical CTC plan selected at
          * construction time.  The public session ABI remains generic; only
          * the recognizer's private greedy path may elide terminal Softmax. */
@@ -812,6 +813,14 @@ static void recognizer_report_compiled_memory(const lw_recognizer* recognizer) {
 lw_status lw_recognizer_create(const char* model_path_utf8, const char* dictionary_path_utf8,
                                const lw_recognizer_options* options, lw_recognizer** out_recognizer,
                                lw_error* error) {
+    return lw_recognizer_create_with_character_filter(model_path_utf8, dictionary_path_utf8,
+                                                       NULL, NULL, options, out_recognizer, error);
+}
+
+lw_status lw_recognizer_create_with_character_filter(
+    const char* model_path_utf8, const char* dictionary_path_utf8,
+    const char* allowed_utf8, const char* blocked_utf8,
+    const lw_recognizer_options* options, lw_recognizer** out_recognizer, lw_error* error) {
     lw_model_options model_options;
     lw_session_options session_options;
     lw_session_info session_info;
@@ -851,9 +860,12 @@ lw_status lw_recognizer_create(const char* model_path_utf8, const char* dictiona
     if (status != LW_STATUS_OK) {
         goto fail;
     }
+    status = lw_rec_dictionary_filter(recognizer->dictionary, allowed_utf8, blocked_utf8,
+                                      &recognizer->character_mask, error);
+    if (status != LW_STATUS_OK) goto fail;
     recognizer->session_options = session_options;
 #if defined(__EMSCRIPTEN__) && defined(LW_WASM_REC_LAZY_FALLBACK)
-    if (target_width == 960u) {
+    if (target_width == 960u && recognizer->character_mask == NULL) {
         status = configure_initial_metadata_session(recognizer, target_width,
                                                     &session_info, error);
         metadata_initial = 1;
@@ -882,7 +894,7 @@ lw_status lw_recognizer_create(const char* model_path_utf8, const char* dictiona
         (uint64_t)recognizer->info.time_steps * max_label_bytes + 1u;
     recognizer->info.workspace_size = session_info.workspace_size;
 #if defined(LW_EXPERIMENTAL_AVX2_FAST_PATH)
-    recognizer_try_backends(recognizer);
+    if (recognizer->character_mask == NULL) recognizer_try_backends(recognizer);
 #if defined(__EMSCRIPTEN__) && defined(LW_WASM_REC_LAZY_FALLBACK)
     if (metadata_initial) {
         const int full_coverage = recognizer_has_full_compiled_coverage(recognizer);
@@ -901,7 +913,8 @@ lw_status lw_recognizer_create(const char* model_path_utf8, const char* dictiona
     }
 #endif
 #if !defined(LW_EXPERIMENTAL_CTC_TILED)
-    if (!recognizer_has_full_compiled_coverage(recognizer) &&
+    if (recognizer->character_mask == NULL &&
+        !recognizer_has_full_compiled_coverage(recognizer) &&
         recognizer->model->info.content_checksum == LW_MEDIUM_REC_LWM_CHECKSUM) {
         lw_cpu_capabilities cpu = lw_get_cpu_capabilities();
         if (lw_simd_level_is_avx2(cpu.simd) && cpu.has_avx2_fma) {
@@ -1227,6 +1240,15 @@ lw_status lw_recognizer_clone(const lw_recognizer* source, lw_recognizer** out_r
     clone->info = source->info;
     lw_model_retain(clone->model);
     lw_rec_dictionary_retain(clone->dictionary);
+    if (source->character_mask != NULL) {
+        clone->character_mask = (uint8_t*)malloc(source->info.class_count);
+        if (clone->character_mask == NULL) {
+            lw_recognizer_free(clone);
+            lw_set_error(error, LW_STATUS_OUT_OF_MEMORY, "unable to copy CTC character filter");
+            return LW_STATUS_OUT_OF_MEMORY;
+        }
+        memcpy(clone->character_mask, source->character_mask, source->info.class_count);
+    }
     lw_session_info_init(&session_info);
 #if defined(__EMSCRIPTEN__) && defined(LW_WASM_REC_LAZY_FALLBACK)
     if (source->session == NULL && source->info.target_width == 960u) {
@@ -1356,6 +1378,7 @@ void lw_recognizer_free(lw_recognizer* recognizer) {
 #endif
     lw_thread_pool_free(recognizer->intra_pool);
     recognizer->intra_pool = NULL;
+    free(recognizer->character_mask);
     lw_rec_dictionary_free(recognizer->dictionary);
     lw_model_free(recognizer->model);
     free(recognizer);
@@ -1608,10 +1631,10 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
         }
 #endif
         if (!hybrid_active && recognizer->best_indices != NULL) {
-            status = lw_execute_session_f32_ctc_greedy(
+            status = lw_execute_session_f32_ctc_greedy_filtered(
                 recognizer->session, recognizer->input, recognizer->input_element_count,
                 recognizer->best_indices, recognizer->best_probabilities,
-                execution_time_steps, recognizer->info.class_count,
+                execution_time_steps, recognizer->info.class_count, recognizer->character_mask,
                 profile == NULL ? NULL : &profile->execution, error);
             if (status == LW_STATUS_OK) {
                 execution_best_indices = recognizer->best_indices;
@@ -1645,6 +1668,15 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
         if (*count != UINT64_MAX) ++*count;
     }
     started = lw_pipeline_profile_now(profile);
+    if (recognizer->character_mask != NULL && execution_best_indices == NULL) {
+        status = lw_rec_filter_probabilities(recognizer->probabilities, execution_time_steps,
+                                             recognizer->info.class_count,
+                                             recognizer->character_mask);
+        if (status != LW_STATUS_OK) {
+            lw_set_error(error, status, "invalid CTC probabilities for character filtering");
+            return status;
+        }
+    }
     if (execution_best_indices != NULL) {
         if (text_utf8 != NULL && text_capacity >= recognizer->info.max_text_capacity) {
             status = lw_rec_ctc_decode_greedy_known_capacity_f32(

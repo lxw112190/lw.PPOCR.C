@@ -6,6 +6,7 @@
  * the workspace planner. It performs no numeric inference work.
  */
 #include "lwm_read.h"
+#include "operator_internal.h"
 
 #include <limits.h>
 #include <math.h>
@@ -298,13 +299,25 @@ lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
         rank = 3u;
         dimensions[1] = inputs[0]->dimensions[1];
         dimensions[2] = inputs[1]->dimensions[1];
-    } else if (op == 42u) {
+    } else if (op == LW_OP_ARGMAX) {
+        uint32_t axis;
+        uint32_t keep = lwm_read_u32(params + 8u);
+        if (input_count != 1u || inputs[0]->dtype != LW_DTYPE_F32 ||
+            !normalize_axis(lwm_read_i32(params + 4u), inputs[0]->rank, &axis))
+            return shape_fail(error, "ArgMax input or axis is invalid");
+        for (i = 0u; i < inputs[0]->rank; ++i) {
+            if (i != axis) dimensions[rank++] = inputs[0]->dimensions[i];
+            else if (keep != 0u) dimensions[rank++] = 1;
+        }
+        return set_tensor_shape(output, LW_DTYPE_I64, rank, dimensions, max_tensor_size, error);
+    } else if (op == 42u || op == LW_OP_LESS || op == LW_OP_F32_MOD) {
         if (input_count != 2u || inputs[0]->dtype != LW_DTYPE_F32 || inputs[1]->dtype != LW_DTYPE_F32)
-            return shape_fail(error, "Greater requires two float inputs");
+            return shape_fail(error, "Comparison or fmod requires two float inputs");
         status = broadcast_shape(inputs[0], inputs[1], &rank, dimensions, error);
         if (status != LW_STATUS_OK) return status;
-        return set_tensor_shape(output, LW_DTYPE_U8, rank, dimensions, max_tensor_size, error);
-    } else if (op == 43u || op == 44u || op == 45u) {
+        return set_tensor_shape(output, op == LW_OP_F32_MOD ? LW_DTYPE_F32 : LW_DTYPE_U8,
+                                rank, dimensions, max_tensor_size, error);
+    } else if (op == 43u || op == 44u || op == 45u || op == LW_OP_ABS || op == LW_OP_NEG) {
         if (input_count != (op == 45u ? 3u : 1u) || inputs[0]->dtype != LW_DTYPE_F32)
             return shape_fail(error, "Invalid float unary operator inputs");
         if (op == 45u && (inputs[1]->dtype != LW_DTYPE_F32 || inputs[2]->dtype != LW_DTYPE_F32 ||

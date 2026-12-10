@@ -33,6 +33,8 @@ python -m pip install -r requirements-converter.txt
 | 基础 OCR | PP-OCRv6 Tiny / Small / Medium 的 DET 和 REC，按需使用共享 CLS | 文字、置信度、检测框 |
 | [整页扶正](models/extensions/README.md#document-orientation) | PP-LCNet_x1_0_doc_ori | 0° / 90° / 180° / 270° 整页方向 |
 | [版面分析](models/extensions/README.md#page-layout-analysis) | PP-DocLayoutV3 | 区域类别、阅读顺序和多边形 |
+| [版面分析与区域矫正](models/extensions/README.md#pp-doclayoutv4-and-region-rectification) | PP-DocLayoutV4 | 25 类区域、阅读顺序、四边形和矫正裁剪 |
+| [CTC 字符白名单与黑名单](docs/c-api.md#ctc-character-allowlists-and-blocklists) | PP-OCR REC | 识别金额、编号等有字符约束的字段 |
 | [表格分类与转 HTML](models/extensions/README.md#table-structure-and-text) | PP-LCNet_x1_0_table_cls 分类；SLANet_plus 解析结构，搭配 OCR 填字 | 有线或无线、单元格、合并结构及 HTML |
 | [文档展平](models/extensions/README.md#document-unwarping) | UVDoc | 与原图同尺寸的展平图，可继续 OCR |
 | [印章文字识别与效果图](models/extensions/README.md#seal-text-detection) | PP-OCRv4_mobile_seal_det 检测，搭配所选 REC | 印章文字轮廓、校正后的文字识别结果 |

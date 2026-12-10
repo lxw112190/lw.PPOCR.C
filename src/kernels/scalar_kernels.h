@@ -42,6 +42,9 @@ lw_status lw_scalar_softmax_f32(const float* input, float* output, uint32_t rank
 lw_status lw_ctc_greedy_softmax_contiguous_f32(const float* input, uint32_t* best_indices,
                                                float* emitted_probabilities,
                                                uint64_t row_count, uint64_t axis_count);
+lw_status lw_ctc_greedy_softmax_masked_f32(const float* input, const uint8_t* mask,
+                                         uint32_t* best_indices, float* emitted_probabilities,
+                                         uint32_t row_count, uint32_t axis_count);
 lw_status lw_ctc_emitted_softmax_contiguous_f32(const float* input,
                                                 const uint32_t* best_indices,
                                                 float* emitted_probabilities,

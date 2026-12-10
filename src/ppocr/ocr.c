@@ -252,6 +252,15 @@ lw_status lw_ocr_create(const char* detector_model_path_utf8,
                         const char* classifier_model_path_utf8,
                         const char* recognizer_model_path_utf8, const char* dictionary_path_utf8,
                         const lw_ocr_options* options, lw_ocr** out_ocr, lw_error* error) {
+    return lw_ocr_create_with_character_filter(detector_model_path_utf8, classifier_model_path_utf8,
+        recognizer_model_path_utf8, dictionary_path_utf8, NULL, NULL, options, out_ocr, error);
+}
+
+lw_status lw_ocr_create_with_character_filter(
+    const char* detector_model_path_utf8, const char* classifier_model_path_utf8,
+    const char* recognizer_model_path_utf8, const char* dictionary_path_utf8,
+    const char* allowed_utf8, const char* blocked_utf8,
+    const lw_ocr_options* options, lw_ocr** out_ocr, lw_error* error) {
     lw_ocr_options values;
     lw_detector_info detector_info;
     lw_recognizer_info recognizer_info;
@@ -326,9 +335,9 @@ lw_status lw_ocr_create(const char* detector_model_path_utf8,
                     goto fail;
             }
             if (worker_index == 0u) {
-                status = lw_recognizer_create(recognizer_model_path_utf8, dictionary_path_utf8,
-                                              &values.recognizer, &ocr->recognizers[worker_index],
-                                              error);
+                status = lw_recognizer_create_with_character_filter(
+                    recognizer_model_path_utf8, dictionary_path_utf8, allowed_utf8, blocked_utf8,
+                    &values.recognizer, &ocr->recognizers[worker_index], error);
             } else {
                 status = lw_recognizer_clone(ocr->recognizers[0],
                                              &ocr->recognizers[worker_index], error);

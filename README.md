@@ -36,6 +36,8 @@ demo** for trying the new features offline.
 | Basic OCR | PP-OCRv6 Tiny / Small / Medium DET and REC, with optional shared CLS | Text, confidence, and detection boxes |
 | [Page orientation](models/extensions/README.md#document-orientation) | PP-LCNet_x1_0_doc_ori | 0°, 90°, 180°, or 270° page orientation |
 | [Page layout](models/extensions/README.md#page-layout-analysis) | PP-DocLayoutV3 | Region classes, reading order, and polygons |
+| [Page layout and region rectification](models/extensions/README.md#pp-doclayoutv4-and-region-rectification) | PP-DocLayoutV4 | 25 classes, reading order, quadrilaterals, and corrected crops |
+| [CTC character filtering](docs/c-api.md#ctc-character-allowlists-and-blocklists) | PP-OCR REC | Limit a recognition field to digits, identifiers, or another Unicode character set |
 | [Table classification and HTML](models/extensions/README.md#table-structure-and-text) | PP-LCNet_x1_0_table_cls for classification; SLANet_plus for structure, plus OCR for cell text | Wired or wireless, cell geometry, merged cells, and HTML |
 | [Document unwarping](models/extensions/README.md#document-unwarping) | UVDoc | Same-size flattened image ready for OCR |
 | [Seal OCR and example](models/extensions/README.md#seal-text-detection) | PP-OCRv4_mobile_seal_det with the selected recognizer | Seal text contours and recognized text after rectification |

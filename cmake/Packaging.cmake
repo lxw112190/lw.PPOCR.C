@@ -19,6 +19,7 @@ install(FILES include/lw_infer.h
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(FILES
     examples/CMakeLists.txt
+    examples/character_filter_args.h
     examples/classify_ppm.c
     examples/detect_ppm.c
     examples/ocr_ppm.c

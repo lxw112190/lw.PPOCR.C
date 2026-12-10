@@ -42,6 +42,12 @@ lw_status lw_rec_dictionary_order_text(const lw_rec_dictionary* dictionary, char
 uint32_t lw_rec_dictionary_class_count(const lw_rec_dictionary* dictionary);
 uint32_t lw_rec_dictionary_max_label_byte_count(const lw_rec_dictionary* dictionary);
 
+lw_status lw_rec_dictionary_filter(const lw_rec_dictionary* dictionary,
+                                   const char* allowed, const char* blocked,
+                                   uint8_t** out_mask, lw_error* error);
+lw_status lw_rec_filter_probabilities(float* probabilities, uint32_t steps,
+                                      uint32_t classes, const uint8_t* mask);
+
 lw_status lw_rec_ctc_decode_f32(const lw_rec_dictionary* dictionary, const float* probabilities,
                                 uint64_t probability_element_count, uint32_t time_steps,
                                 uint32_t class_count, char* text_utf8, uint64_t text_capacity,

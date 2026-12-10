@@ -339,6 +339,13 @@ LW_API void lw_recognition_result_init(lw_recognition_result* result);
 LW_API lw_status lw_recognizer_create(const char* model_path_utf8, const char* dictionary_path_utf8,
                                       const lw_recognizer_options* options,
                                       lw_recognizer** out_recognizer, lw_error* error);
+/* Optional UTF-8 character lists applied before greedy CTC selection. NULL
+ * allowed means unrestricted. An empty allowed list emits only CTC blanks.
+ * Blocked characters take precedence. Lists are consumed during creation. */
+LW_API lw_status lw_recognizer_create_with_character_filter(
+    const char* model_path_utf8, const char* dictionary_path_utf8,
+    const char* allowed_utf8, const char* blocked_utf8,
+    const lw_recognizer_options* options, lw_recognizer** out_recognizer, lw_error* error);
 LW_API void lw_recognizer_free(lw_recognizer* recognizer);
 LW_API lw_status lw_recognizer_get_info(const lw_recognizer* recognizer, lw_recognizer_info* info);
 LW_API lw_status lw_recognizer_recognize_bgr_u8(lw_recognizer* recognizer, const uint8_t* source,
@@ -390,6 +397,63 @@ LW_API lw_status lw_document_layout_run_bgr_u8(
 LW_API lw_status lw_document_layout_mask_polygon(
     const int32_t* mask, uint64_t mask_elements, uint32_t width, uint32_t height,
     const float box[4], lw_polygon_point* points, uint32_t capacity, uint32_t* count);
+
+#define LW_DOCUMENT_LAYOUT_V4_QUERIES 300u
+
+/* Raw PP-DocLayoutV4 outputs. Each detection has class, score, and four
+ * (x,y) corners in source pixels. Relation logits are in model query order.
+ * Deformation is rotation (degrees), confidence, shear (degrees), and
+ * horizontal/vertical keystone. Allocate this buffer on the heap. */
+typedef struct lw_document_layout_v4_output {
+    float detections[LW_DOCUMENT_LAYOUT_V4_QUERIES][10];
+    int32_t count;
+    int64_t query_indices[LW_DOCUMENT_LAYOUT_V4_QUERIES];
+    float precedence[LW_DOCUMENT_LAYOUT_V4_QUERIES][LW_DOCUMENT_LAYOUT_V4_QUERIES];
+    float successor[LW_DOCUMENT_LAYOUT_V4_QUERIES][LW_DOCUMENT_LAYOUT_V4_QUERIES];
+    float deformation[5];
+} lw_document_layout_v4_output;
+
+/* V4 handles use lw_document_layout_free. One caller at a time per handle.
+ * create options are the same as for lw_session_create. */
+LW_API lw_status lw_document_layout_v4_create(
+    const char* model_path, const lw_session_options* options, lw_document_layout** out,
+    lw_error* error);
+LW_API lw_status lw_document_layout_v4_run_f32(
+    lw_document_layout* layout, const float* rgb_nchw, uint64_t image_elements,
+    const float im_shape[2], const float scale_factor[2], lw_document_layout_v4_output* out,
+    lw_error* error);
+LW_API lw_status lw_document_layout_v4_run_bgr_u8(
+    lw_document_layout* layout, const uint8_t* source, uint64_t source_bytes,
+    uint32_t width, uint32_t height, uint32_t stride, lw_document_layout_v4_output* out,
+    lw_error* error);
+
+typedef struct lw_layout_v4_region {
+    uint32_t class_id;
+    uint32_t reading_order; /* 1-based. Zero denotes a region outside the text flow. */
+    float score;
+    int32_t bounds[4]; /* left, top, right and bottom in source pixels; right/bottom exclusive. */
+    lw_polygon_point corners[4];
+} lw_layout_v4_region;
+
+typedef enum lw_layout_correction {
+    LW_LAYOUT_CORRECTION_NONE = 0,
+    LW_LAYOUT_CORRECTION_QUARTER_TURN = 1,
+    LW_LAYOUT_CORRECTION_HOMOGRAPHY = 2
+} lw_layout_correction;
+
+/* Decode and sort confident regions, then remove redundant detections.
+ * Use NULL regions and zero capacity to query the count. */
+LW_API lw_status lw_document_layout_v4_regions(
+    const lw_document_layout_v4_output* output, uint32_t width, uint32_t height, float score_threshold,
+    lw_layout_v4_region* regions, uint32_t capacity, uint32_t* count);
+
+/* Crop and straighten one region using the page deformation. A NULL deformation
+ * gives a plain crop. Pixels outside the region are white. Pass NULL crop and
+ * zero capacity to query packed BGR dimensions and bytes. Buffers may not overlap. */
+LW_API lw_status lw_document_layout_v4_rectify_bgr_u8(
+    const uint8_t* source, uint64_t source_bytes, uint32_t width, uint32_t height, uint32_t stride,
+    const lw_layout_v4_region* region, const float deformation[5], uint8_t* crop, uint64_t capacity,
+    uint32_t* crop_width, uint32_t* crop_height, uint64_t* crop_bytes, lw_layout_correction* correction);
 
 LW_API lw_status lw_table_structure_create(
     const char* encoder_path, const uint8_t* decoder, uint64_t decoder_size,
@@ -493,6 +557,12 @@ LW_API lw_status lw_ocr_create(const char* detector_model_path_utf8,
                                const char* recognizer_model_path_utf8,
                                const char* dictionary_path_utf8, const lw_ocr_options* options,
                                lw_ocr** out_ocr, lw_error* error);
+/* Applies the same recognition filter to every text-line worker. */
+LW_API lw_status lw_ocr_create_with_character_filter(
+    const char* detector_model_path_utf8, const char* classifier_model_path_utf8,
+    const char* recognizer_model_path_utf8, const char* dictionary_path_utf8,
+    const char* allowed_utf8, const char* blocked_utf8,
+    const lw_ocr_options* options, lw_ocr** out_ocr, lw_error* error);
 LW_API void lw_ocr_free(lw_ocr* ocr);
 LW_API lw_status lw_ocr_get_info(const lw_ocr* ocr, lw_ocr_info* info);
 LW_API lw_status lw_ocr_set_reading_order(lw_ocr* ocr, uint32_t reading_order, lw_error* error);

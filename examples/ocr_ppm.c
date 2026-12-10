@@ -1,3 +1,4 @@
+#include "character_filter_args.h"
 #include "lw_infer.h"
 
 /* Full DET/CLS/REC example using only the public C ABI and a tiny PPM loader. */
@@ -132,6 +133,8 @@ done:
 }
 
 static int demo_main(int argc, char** argv) {
+    const char* allowed = NULL;
+    const char* blocked = NULL;
     lw_ocr* ocr = NULL;
     lw_document_orientation* orientation = NULL;
     lw_document_unwarper* unwarper = NULL;
@@ -152,6 +155,11 @@ static int demo_main(int argc, char** argv) {
     float orientation_score = 0.0f;
     int return_code = 1;
     memset(&image, 0, sizeof(image));
+    if (!lw_example_parse_character_filter(&argc, argv, 6,
+                                           &allowed, &blocked)) {
+        fprintf(stderr, "duplicate character filter option\n");
+        return 2;
+    }
     if (argc >= 9 && strcmp(argv[argc - 3], "--table") == 0) {
         table_encoder = argv[argc - 2];
         table_decoder = argv[argc - 1];
@@ -165,6 +173,7 @@ static int demo_main(int argc, char** argv) {
         fprintf(stderr, "usage: lw-ocr-ppm <det.lwm> <cls.lwm> <rec.lwm> "
                         "<dictionary.txt> <image.ppm> [rec-max-width [document-orientation.onnx]]\n"
                         "           [--unwarp UVDoc.onnx] [--table encoder.onnx decoder.bin]\n"
+                        "           [--allow-chars UTF8] [--block-chars UTF8]\n"
                         "rec-max-width: 192, 320, 480, 640, or 960 (default: 960)\n");
         return 2;
     }
@@ -213,7 +222,8 @@ static int demo_main(int argc, char** argv) {
     }
     lw_ocr_options_init(&options);
     options.recognizer.target_width = rec_max_width;
-    status = lw_ocr_create(argv[1], argv[2], argv[3], argv[4], &options, &ocr, &error);
+    status = lw_ocr_create_with_character_filter(argv[1], argv[2], argv[3], argv[4],
+                                                  allowed, blocked, &options, &ocr, &error);
     if (status != LW_STATUS_OK) {
         fprintf(stderr, "create failed: %s: %s\n", lw_status_string(status), error.message);
         goto cleanup;

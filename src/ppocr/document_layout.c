@@ -10,6 +10,7 @@ struct lw_document_layout {
     lw_model* model;
     lw_session* session;
     float* image;
+    uint32_t version;
 };
 
 void lw_document_layout_free(lw_document_layout* layout) {
@@ -20,11 +21,24 @@ void lw_document_layout_free(lw_document_layout* layout) {
     free(layout);
 }
 
-lw_status lw_document_layout_create(const char* model_path, lw_document_layout** out,
-                                    lw_error* error) {
-    static const int32_t expected[3][3] = {{300, 7, 0}, {1, 0, 0}, {300, 200, 200}};
-    static const uint32_t ranks[3] = {2u, 1u, 3u};
-    static const uint32_t dtypes[3] = {LW_DTYPE_F32, LW_DTYPE_I32, LW_DTYPE_I32};
+typedef struct layout_output_desc {
+    uint32_t rank, dtype;
+    int32_t dimensions[3];
+} layout_output_desc;
+
+static lw_status layout_create(const char* model_path, const lw_session_options* options,
+                               uint32_t version, lw_document_layout** out, lw_error* error) {
+    static const layout_output_desc v3[] = {
+        {2u, LW_DTYPE_F32, {300, 7, 0}}, {1u, LW_DTYPE_I32, {1, 0, 0}},
+        {3u, LW_DTYPE_I32, {300, 200, 200}}
+    };
+    static const layout_output_desc v4[] = {
+        {2u, LW_DTYPE_F32, {300, 10, 0}}, {1u, LW_DTYPE_I32, {1, 0, 0}},
+        {2u, LW_DTYPE_I64, {1, 300, 0}}, {3u, LW_DTYPE_F32, {1, 300, 300}},
+        {3u, LW_DTYPE_F32, {1, 300, 300}}, {2u, LW_DTYPE_F32, {1, 5, 0}}
+    };
+    const layout_output_desc* expected = version == 4u ? v4 : v3;
+    uint32_t output_count = version == 4u ? 6u : 3u;
     lw_document_layout* layout;
     lw_tensor_desc inputs[3], output;
     lw_session_info info;
@@ -51,27 +65,52 @@ lw_status lw_document_layout_create(const char* model_path, lw_document_layout**
         inputs[i].dimensions[1] = i == 1u ? 3 : 2;
         if (i == 1u) inputs[i].dimensions[2] = inputs[i].dimensions[3] = 800;
     }
-    status = lw_session_create(layout->model, inputs, 3u, NULL, &layout->session, error);
+    status = lw_session_create(layout->model, inputs, 3u, options, &layout->session, error);
     if (status != LW_STATUS_OK) goto fail;
     lw_session_info_init(&info);
-    if (lw_session_get_info(layout->session, &info) != LW_STATUS_OK || info.output_count != 3u)
+    if (lw_session_get_info(layout->session, &info) != LW_STATUS_OK || info.output_count != output_count)
         goto invalid_output;
-    for (i = 0u; i < 3u; ++i) {
+    for (i = 0u; i < output_count; ++i) {
         lw_tensor_desc_init(&output);
         if (lw_session_get_output_desc(layout->session, i, &output) != LW_STATUS_OK ||
-            output.rank != ranks[i] || output.dtype != dtypes[i]) goto invalid_output;
+            output.rank != expected[i].rank || output.dtype != expected[i].dtype) goto invalid_output;
         for (d = 0u; d < output.rank; ++d)
-            if (output.dimensions[d] != expected[i][d]) goto invalid_output;
+            if (output.dimensions[d] != expected[i].dimensions[d]) goto invalid_output;
     }
+    layout->version = version;
     *out = layout;
     return LW_STATUS_OK;
 
 invalid_output:
     status = LW_STATUS_INVALID_FORMAT;
-    lw_set_error(error, status, "model outputs do not match the PP-DocLayoutV3 contract");
+    lw_set_error(error, status, version == 4u ? "model outputs do not match the PP-DocLayoutV4 contract" :
+                 "model outputs do not match the PP-DocLayoutV3 contract");
 fail:
     lw_document_layout_free(layout);
     return status;
+}
+
+lw_status lw_document_layout_create(const char* model_path, lw_document_layout** out,
+                                    lw_error* error) {
+    return layout_create(model_path, NULL, 3u, out, error);
+}
+
+lw_status lw_document_layout_v4_create(const char* model_path, const lw_session_options* options,
+                                      lw_document_layout** out, lw_error* error) {
+    return layout_create(model_path, options, 4u, out, error);
+}
+
+static int layout_valid_inputs(const lw_document_layout* layout, uint32_t version,
+                               const float* image, uint64_t elements, const float im_shape[2],
+                               const float scale_factor[2]) {
+    uint32_t axis;
+    if (layout == NULL || layout->version != version || image == NULL || elements != 3u * 800u * 800u ||
+        im_shape == NULL || scale_factor == NULL) return 0;
+    for (axis = 0u; axis < 2u; ++axis) {
+        if (!isfinite(im_shape[axis]) || im_shape[axis] <= 0.0f ||
+            !isfinite(scale_factor[axis]) || scale_factor[axis] <= 0.0f) return 0;
+    }
+    return 1;
 }
 
 lw_status lw_document_layout_run_f32(lw_document_layout* layout, const float* image,
@@ -84,23 +123,37 @@ lw_status lw_document_layout_run_f32(lw_document_layout* layout, const float* im
     void* outputs[3] = {detections, count, masks};
     const uint64_t output_sizes[3] = {300u * 7u * sizeof(float), sizeof(int32_t),
                                       300u * 200u * 200u * sizeof(int32_t)};
-    uint32_t axis;
-    if (layout == NULL || image == NULL || im_shape == NULL || scale_factor == NULL ||
-        detections == NULL || count == NULL || masks == NULL ||
-        image_elements != input_lengths[1] || detection_elements < 300u * 7u ||
+    if (!layout_valid_inputs(layout, 3u, image, image_elements, im_shape, scale_factor) ||
+        detections == NULL || count == NULL || masks == NULL || detection_elements < 300u * 7u ||
         mask_elements < 300u * 200u * 200u) {
         lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid PP-DocLayoutV3 input or output buffer");
         return LW_STATUS_INVALID_ARGUMENT;
     }
-    for (axis = 0u; axis < 2u; ++axis) {
-        if (!isfinite(im_shape[axis]) || im_shape[axis] <= 0.0f ||
-            !isfinite(scale_factor[axis]) || scale_factor[axis] <= 0.0f) {
-            lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid document layout shape or scale factor");
-            return LW_STATUS_INVALID_ARGUMENT;
-        }
-    }
     return lw_execute_graph(layout->session, inputs, input_lengths, 3u, outputs,
                             output_sizes, 3u, error);
+}
+
+lw_status lw_document_layout_v4_run_f32(
+    lw_document_layout* layout, const float* image, uint64_t image_elements,
+    const float im_shape[2], const float scale_factor[2], lw_document_layout_v4_output* out,
+    lw_error* error) {
+    const float* inputs[3] = {im_shape, image, scale_factor};
+    const uint64_t input_lengths[3] = {2u, 3u * 800u * 800u, 2u};
+    void* outputs[6];
+    const uint64_t output_sizes[6] = {sizeof(out->detections), sizeof(out->count),
+        sizeof(out->query_indices), sizeof(out->precedence), sizeof(out->successor), sizeof(out->deformation)};
+    if (!layout_valid_inputs(layout, 4u, image, image_elements, im_shape, scale_factor) || out == NULL) {
+        lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid PP-DocLayoutV4 input or output buffer");
+        return LW_STATUS_INVALID_ARGUMENT;
+    }
+    outputs[0] = out->detections;
+    outputs[1] = &out->count;
+    outputs[2] = out->query_indices;
+    outputs[3] = out->precedence;
+    outputs[4] = out->successor;
+    outputs[5] = out->deformation;
+    return lw_execute_graph(layout->session, inputs, input_lengths, 3u, outputs,
+                            output_sizes, 6u, error);
 }
 
 typedef struct layout_resize_entry {
@@ -131,22 +184,16 @@ static void layout_resize_axis(layout_resize_entry entries[800], uint32_t extent
     }
 }
 
-lw_status lw_document_layout_run_bgr_u8(
+static lw_status layout_prepare_bgr(
     lw_document_layout* layout, const uint8_t* source, uint64_t source_bytes,
-    uint32_t width, uint32_t height, uint32_t stride, float* detections,
-    uint64_t detection_elements, int32_t* count, int32_t* masks,
-    uint64_t mask_elements, lw_error* error) {
+    uint32_t width, uint32_t height, uint32_t stride, lw_error* error) {
     const uint64_t plane = 800u * 800u;
-    const float shape[2] = {800.0f, 800.0f};
     layout_resize_entry xs[800], ys[800];
-    float scale[2];
     uint64_t row_bytes = (uint64_t)width * 3u;
     uint32_t y, x, channel;
     if (layout == NULL || source == NULL || width == 0u || height == 0u ||
         row_bytes > stride || (uint64_t)(height - 1u) * stride + row_bytes > source_bytes ||
-        (uint64_t)(height - 1u) * stride + row_bytes > SIZE_MAX ||
-        detections == NULL || count == NULL || masks == NULL ||
-        detection_elements < 300u * 7u || mask_elements < 300u * 200u * 200u) {
+        (uint64_t)(height - 1u) * stride + row_bytes > SIZE_MAX) {
         lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid document layout image or output buffer");
         return LW_STATUS_INVALID_ARGUMENT;
     }
@@ -179,10 +226,46 @@ lw_status lw_document_layout_run_bgr_u8(
                     floorf(fminf(255.0f, fmaxf(0.0f, rgb[channel])) + 0.5f) * (1.0f / 255.0f);
         }
     }
+    return LW_STATUS_OK;
+}
+
+lw_status lw_document_layout_run_bgr_u8(
+    lw_document_layout* layout, const uint8_t* source, uint64_t source_bytes,
+    uint32_t width, uint32_t height, uint32_t stride, float* detections,
+    uint64_t detection_elements, int32_t* count, int32_t* masks,
+    uint64_t mask_elements, lw_error* error) {
+    const float shape[2] = {800.0f, 800.0f};
+    float scale[2];
+    lw_status status;
+    if (layout == NULL || layout->version != 3u || detections == NULL || count == NULL ||
+        masks == NULL || detection_elements < 300u * 7u || mask_elements < 300u * 200u * 200u) {
+        lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid PP-DocLayoutV3 output buffer");
+        return LW_STATUS_INVALID_ARGUMENT;
+    }
+    status = layout_prepare_bgr(layout, source, source_bytes, width, height, stride, error);
+    if (status != LW_STATUS_OK) return status;
     scale[0] = 800.0f / (float)height;
     scale[1] = 800.0f / (float)width;
-    return lw_document_layout_run_f32(layout, layout->image, 3u * plane, shape, scale,
+    return lw_document_layout_run_f32(layout, layout->image, 3u * 800u * 800u, shape, scale,
                                       detections, detection_elements, count, masks, mask_elements, error);
+}
+
+lw_status lw_document_layout_v4_run_bgr_u8(
+    lw_document_layout* layout, const uint8_t* source, uint64_t source_bytes,
+    uint32_t width, uint32_t height, uint32_t stride, lw_document_layout_v4_output* out,
+    lw_error* error) {
+    const float shape[2] = {800.0f, 800.0f};
+    float scale[2];
+    lw_status status;
+    if (layout == NULL || layout->version != 4u || out == NULL) {
+        lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid PP-DocLayoutV4 output buffer");
+        return LW_STATUS_INVALID_ARGUMENT;
+    }
+    status = layout_prepare_bgr(layout, source, source_bytes, width, height, stride, error);
+    if (status != LW_STATUS_OK) return status;
+    scale[0] = 800.0f / (float)height;
+    scale[1] = 800.0f / (float)width;
+    return lw_document_layout_v4_run_f32(layout, layout->image, 3u * 800u * 800u, shape, scale, out, error);
 }
 
 static lw_status layout_contour_area(const uint8_t* bitmap, uint32_t side,

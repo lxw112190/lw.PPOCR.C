@@ -57,7 +57,7 @@ jobs:
         if: runner.os == 'Windows'
         run: >-
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64
-          -DBUILD_TESTING=ON -DLW_TEST_DOCUMENT_LAYOUT=ON
+          -DBUILD_TESTING=ON -DLW_TEST_DOCUMENT_LAYOUT=ON -DLW_TEST_DOCUMENT_LAYOUT_V4=ON
           -DLW_TEST_SEAL_SAMPLE="${{ github.workspace }}/build/seal-reference.png"
           -DLW_TEST_UNWARP_SAMPLE="${{ github.workspace }}/build/unwarp-reference.jpg"
           -DLW_TEST_TABLE_SAMPLES="${{ github.workspace }}/build"
@@ -67,7 +67,7 @@ jobs:
         run: >-
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
-          -DBUILD_TESTING=ON -DLW_TEST_DOCUMENT_LAYOUT=ON
+          -DBUILD_TESTING=ON -DLW_TEST_DOCUMENT_LAYOUT=ON -DLW_TEST_DOCUMENT_LAYOUT_V4=ON
           -DLW_TEST_SEAL_SAMPLE="${{ github.workspace }}/build/seal-reference.png"
           -DLW_TEST_UNWARP_SAMPLE="${{ github.workspace }}/build/unwarp-reference.jpg"
           -DLW_TEST_TABLE_SAMPLES="${{ github.workspace }}/build"

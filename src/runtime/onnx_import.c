@@ -2,6 +2,7 @@
  * Targets our existing NCHW semantic IR, preserving LWM compatibility. */
 #include "session_internal.h"
 #include "lwm_read.h"
+#include "operator_internal.h"
 #include <limits.h>
 #include <math.h>
 #include <setjmp.h>
@@ -9,10 +10,12 @@
 #include <stdlib.h>
 #include <string.h>
 #define OX_MAX_VALUES 16384u
-#define OX_MAX_NODES 4096u
+#define OX_MAX_NODES 8192u
 #define OX_MAX_ATTRS 16u
 #define OX_MAX_BYTES LW_ONNX_MAX_BYTES
 #define OX_NONE UINT32_MAX
+/* Double controls may be folded exactly without adding a runtime tensor type. */
+#define OX_CONTROL_F64 11u
 typedef struct ox_reader { const uint8_t* p; const uint8_t* end; } ox_reader;
 typedef struct ox_attr {
     char name[64], string[128];
@@ -55,6 +58,7 @@ typedef struct ox_graph {
     lw_runtime_tensor declared_outputs[8];
     jmp_buf* escape;
     lw_error* error;
+    const ox_node* lowering;
     lw_status status;
 } ox_graph;
 /* All parse failures unwind to one cleanup point. Buffers tracked in ox_graph
@@ -65,6 +69,13 @@ __declspec(noreturn)
 _Noreturn
 #endif
 static void ox_bad(ox_graph* g,lw_status status,const char* message) {
+    char detail[256];
+    if(g->lowering!=NULL) {
+        const ox_value* output=&g->values[g->lowering->output];
+        (void)snprintf(detail,sizeof(detail),"%.139s (%.40s -> %.66s)",message,g->lowering->op,
+                       output->name==NULL?"unnamed":output->name);
+        message=detail;
+    }
     g->status=status; lw_set_error(g->error,status,message); longjmp(*g->escape,1);
 }
 #define OX_REQUIRE(g,c,m) do { if(!(c)) ox_bad((g),LW_STATUS_INVALID_FORMAT,(m)); } while(0)
@@ -159,7 +170,7 @@ static void ox_tensor(ox_graph* g,ox_reader r,uint32_t output) {
         else if(f==9u && w==2u) {
             ox_reader c=ox_child(g,&r);
             OX_REQUIRE(g,raw==NULL,"ONNX duplicate raw_data"); raw=c.p; raw_size=(size_t)(c.end-c.p);
-        } else if((f==4u || f==5u || f==7u) && w==2u) {
+        } else if((f==4u || f==5u || f==7u || f==10u) && w==2u) {
             OX_REQUIRE(g,typed.p==NULL,"ONNX repeated typed payload");
             typed=ox_child(g,&r); typed_field=f;
         } else if(f==14u && w==0u) {
@@ -170,13 +181,15 @@ static void ox_tensor(ox_graph* g,ox_reader r,uint32_t output) {
     }
     id=output==OX_NONE?ox_value_id(g,name):output; v=&g->values[id];
     OX_REQUIRE(g,!v->defined,"ONNX duplicate initializer/producer");
-    v->defined=1u; v->constant=1u; v->shape.dtype=ox_dtype(g,type); v->shape.rank=rank;
+    v->defined=1u; v->constant=1u;
+    v->shape.dtype=type==OX_CONTROL_F64?OX_CONTROL_F64:ox_dtype(g,type);
+    v->shape.rank=rank;
     memcpy(v->shape.dimensions,dims,sizeof(dims));
     for(i=0u;i<rank;++i) {
         OX_REQUIRE(g,dims[i]==0 || count<=OX_MAX_BYTES/(uint32_t)dims[i],"ONNX tensor overflow");
         count*=(uint32_t)dims[i];
     }
-    bytes=count*(type==7u?8u:(type==2u || type==9u)?1u:4u);
+    bytes=count*((type==7u || type==OX_CONTROL_F64)?8u:(type==2u || type==9u)?1u:4u);
     OX_REQUIRE(g,bytes<=OX_MAX_BYTES && bytes<=OX_MAX_BYTES-g->constant_bytes,"ONNX constant budget");
     g->constant_bytes+=bytes; v->bytes=(size_t)bytes;
     if(raw!=NULL) {
@@ -191,6 +204,10 @@ static void ox_tensor(ox_graph* g,ox_reader r,uint32_t output) {
             if(type==1u) {
                 OX_REQUIRE(g,typed_field==4u,"ONNX float payload mismatch");
                 ox_put32(v->owned+j*4u,ox_fixed(g,&typed));
+            } else if(type==OX_CONTROL_F64) {
+                OX_REQUIRE(g,typed_field==10u && typed.end-typed.p>=8,"ONNX double payload mismatch");
+                memcpy(v->owned+j*8u,typed.p,8u);
+                typed.p+=8u;
             } else {
                 uint64_t x;
                 OX_REQUIRE(g,typed_field==(type==7u?7u:5u),"ONNX integer payload mismatch");
@@ -211,14 +228,27 @@ static void ox_tensor(ox_graph* g,ox_reader r,uint32_t output) {
     if(type==1u) {
         size_t j;
         for(j=0u;j<v->bytes;j+=4u) {
-            uint32_t b=lwm_read_u32(v->raw+j); float x; memcpy(&x,&b,4u);
-            OX_REQUIRE(g,isfinite(x),"ONNX nonfinite constant");
+            /* IEEE infinities are valid masks, including the V4 anchor mask. */
+            uint32_t magnitude=lwm_read_u32(v->raw+j)&UINT32_C(0x7fffffff);
+            OX_REQUIRE(g,magnitude<=UINT32_C(0x7f800000),"ONNX NaN constant");
         }
     }
     if((type==6u || type==7u) && count<=8u) {
         v->metadata=1u; v->control_count=(uint32_t)count;
         for(i=0u;i<(uint32_t)count;++i)
             v->controls[i]=type==7u?(int64_t)lwm_read_u64(v->raw+i*8u):(int32_t)lwm_read_u32(v->raw+i*4u);
+    }
+    if(type==OX_CONTROL_F64) {
+        OX_REQUIRE(g,count<=8u,"ONNX double tensor requires bounded shape controls");
+        v->metadata=1u; v->control_count=(uint32_t)count;
+        for(i=0u;i<(uint32_t)count;++i) {
+            uint64_t bits=lwm_read_u64(v->raw+i*8u);
+            double value;
+            memcpy(&value,&bits,sizeof(value));
+            OX_REQUIRE(g,isfinite(value) && value>=-0x1p53 && value<=0x1p53 &&
+                       trunc(value)==value,"ONNX double control must be an exact small integer");
+            v->controls[i]=(int64_t)value;
+        }
     }
 }
 static void ox_attribute(ox_graph* g,ox_reader r,ox_attr* a) {
@@ -309,7 +339,8 @@ static void ox_parse_node(ox_graph* g,ox_reader r) {
     }
     OX_REQUIRE(g,n->op[0]!=0 && n->output!=OX_NONE && n->count!=0u,"ONNX incomplete node");
     for(i=0u;i<n->attr_count;++i)
-        OX_REQUIRE(g,n->attrs[i].tensor.p==NULL,"ONNX tensor attribute requires Constant");
+        OX_REQUIRE(g,n->attrs[i].tensor.p==NULL || strcmp(n->op,"ConstantOfShape")==0,
+                   "ONNX tensor attribute requires a constant operator");
     OX_REQUIRE(g,!g->values[n->output].defined,"ONNX duplicate producer"); g->values[n->output].defined=1u;
     if(strcmp(n->op,"Gemm")==0) {
         uint32_t product, output=n->output, bias=n->count==3u?n->inputs[2]:OX_NONE;
@@ -446,8 +477,9 @@ static uint16_t ox_opcode(const char* name) {
         "BatchNormalization","ReduceMean","Relu","AveragePool","Squeeze","Transpose",
         "Unsqueeze","MatMul","Softmax","Reshape","Concat","ConvTranspose","MaxPool",
         "Resize","Sigmoid","Sub","Sqrt","Pow","Slice","GridSample","","Pad","PRelu","HardSwish","TopK",
-        "LayerNormalization","Expand","Cast","Where","ReduceMax","ReduceMin","ReduceSum","Range","Tile","GatherND","Greater","Floor","Log","Clip","","Einsum","Max","Mod","ScatterND"};
-    uint16_t i; for(i=1u;i<51u;++i) if(ops[i][0]!=0 && strcmp(name,ops[i])==0) return i;
+        "LayerNormalization","Expand","Cast","Where","ReduceMax","ReduceMin","ReduceSum","Range","Tile","GatherND","Greater","Floor","Log","Clip","","Einsum","Max","Mod","ScatterND",
+        "ArgMax","Abs","Neg","Less"};
+    uint16_t i; for(i=1u;i<sizeof(ops)/sizeof(ops[0]);++i) if(ops[i][0]!=0 && strcmp(name,ops[i])==0) return i;
     if(strcmp(name,"GlobalAveragePool")==0) return 8u;
     return 0u;
 }
@@ -486,7 +518,17 @@ static void ox_params(ox_graph* g,ox_node* n,ox_value** in) {
         OX_REQUIRE(g,reduction==NULL || strcmp(reduction->string,"none")==0,
                    "ONNX ScatterND reduction unsupported");
     } else if(op==49u) {
-        OX_REQUIRE(g,ox_int(g,n,"fmod",0)==0,"ONNX integer Mod requires fmod=0");
+        int32_t fmod=ox_int(g,n,"fmod",0);
+        if(fmod==1 && in[0]->shape.dtype==LW_DTYPE_F32 && in[1]->shape.dtype==LW_DTYPE_F32)
+            n->opcode=LW_OP_F32_MOD;
+        else OX_REQUIRE(g,fmod==0,"ONNX Mod requires integer modulo or floating point fmod");
+    } else if(op==LW_OP_ARGMAX) {
+        int32_t keep=ox_int(g,n,"keepdims",1),last=ox_int(g,n,"select_last_index",0);
+        OX_REQUIRE(g,(keep==0 || keep==1) && (last==0 || last==1),"ONNX ArgMax flags");
+        n->param_size=16u;
+        ox_put32(p+4u,(uint32_t)ox_int(g,n,"axis",0));
+        ox_put32(p+8u,(uint32_t)keep);
+        ox_put32(p+12u,(uint32_t)last);
     } else if(op==47u) {
         ox_attr* equation=ox_attr_find(n,"equation");
         OX_REQUIRE(g,equation!=NULL && strcmp(equation->string,"bmd,bnd->bmn")==0,
@@ -553,7 +595,8 @@ static void ox_params(ox_graph* g,ox_node* n,ox_value** in) {
         ox_put32(p+12u,(uint32_t)in[1]->controls[0]);
     } else if(op==34u) {
         int64_t to=ox_int(g,n,"to",0);
-        OX_REQUIRE(g,to==1 || to==6 || to==7 || to==9,"ONNX Cast target unsupported");
+        OX_REQUIRE(g,to==1 || to==6 || to==7 || to==9 ||
+                   (to==OX_CONTROL_F64 && in[0]->metadata),"ONNX Cast target unsupported");
         ox_put32(p+4u,(uint32_t)to); n->param_size=8u;
     } else if(op==1u || op==18u || op==10u || op==19u) {
         ox_attr* pad=ox_attr_find(n,"auto_pad"); uint32_t j;
@@ -797,7 +840,9 @@ static void ox_numeric_shape(ox_graph* g,ox_node* n,ox_value** in,ox_value* out)
     if(n->opcode==2u || n->opcode==3u || n->opcode==4u || n->opcode==14u || n->opcode==22u || n->opcode==24u)
         rank=rank>in[1]->shape.rank?rank:in[1]->shape.rank;
     if(n->opcode==47u) rank=3u;
-    if((n->opcode==42u || n->opcode==49u) && rank<in[1]->shape.rank) rank=in[1]->shape.rank;
+    if((n->opcode==42u || n->opcode==49u || n->opcode==LW_OP_LESS || n->opcode==LW_OP_F32_MOD) &&
+       rank<in[1]->shape.rank) rank=in[1]->shape.rank;
+    if(n->opcode==LW_OP_ARGMAX && lwm_read_u32(n->params+8u)==0u && rank!=0u) --rank;
     if(n->opcode==41u) {
         uint32_t index_rank=in[1]->shape.rank,batch=lwm_read_u32(n->params+4u),tuple;
         OX_REQUIRE(g,index_rank>batch && rank>batch,"ONNX GatherND rank is invalid");
@@ -850,7 +895,8 @@ static void ox_numeric_shape(ox_graph* g,ox_node* n,ox_value** in,ox_value* out)
     }
     OX_REQUIRE(g,rank<=8u,"ONNX resolved rank budget");
     tensors[8].dtype=n->opcode==34u?ox_dtype(g,lwm_read_u32(n->params+4u)):
-        n->opcode==46u?LW_DTYPE_F32:n->opcode==39u?LW_DTYPE_I64:n->opcode==42u?LW_DTYPE_U8:n->opcode==35u?in[1]->shape.dtype:in[0]->shape.dtype;
+        n->opcode==46u?LW_DTYPE_F32:(n->opcode==39u || n->opcode==LW_OP_ARGMAX)?LW_DTYPE_I64:
+        (n->opcode==42u || n->opcode==LW_OP_LESS)?LW_DTYPE_U8:n->opcode==35u?in[1]->shape.dtype:in[0]->shape.dtype;
     tensors[8].rank=rank;
     if(n->opcode!=16u) for(i=0u;i<rank;++i) tensors[8].dimensions[i]=-1;
     if(n->opcode==31u) {
@@ -865,21 +911,26 @@ static void ox_numeric_shape(ox_graph* g,ox_node* n,ox_value** in,ox_value* out)
     if(n->opcode==31u) ox_put32(node+44u,9u);
     if(n->param_size!=0u) { memcpy(storage+8u,n->params,n->param_size); ox_put64(node+56u,8u); }
     g->status=lw_resolve_import_node(&session,node,OX_MAX_BYTES,g->error);
-    if(g->status!=LW_STATUS_OK) longjmp(*g->escape,1);
+    if(g->status!=LW_STATUS_OK) {
+        lw_error local;
+        if(g->error==NULL) longjmp(*g->escape,1);
+        local=*g->error;
+        ox_bad(g,g->status,local.message);
+    }
     out->shape=tensors[8]; out->ready=1u; out->metadata=0u;
     if(n->opcode==31u) {
         ox_value* indices=&g->values[n->indices_output];
         indices->shape=tensors[9]; indices->ready=1u; indices->metadata=0u;
     }
 }
-static void ox_metadata(ox_graph* g,ox_node* n,ox_value** in,ox_value* out) {
+static void ox_metadata(ox_graph* g,ox_node* n,ox_value** in,ox_value* out,int fixed_graph) {
     uint32_t i,j,count=0u; out->metadata=1u; out->ready=1u;
     memset(out->control_input_axes,0,sizeof(out->control_input_axes));
     if(strcmp(n->op,"Shape")==0) {
         out->control_count=in[0]->shape.rank;
         for(i=0u;i<out->control_count;++i) {
             out->controls[i]=in[0]->shape.dimensions[i];
-            if(!in[0]->metadata) {
+            if(!fixed_graph && !in[0]->constant && !in[0]->metadata) {
                 out->control_input_axes[i]=(uint8_t)(i+1u);
                 out->control_tensor[i]=(uint32_t)(in[0]-g->values);
             }
@@ -914,26 +965,53 @@ static void ox_metadata(ox_graph* g,ox_node* n,ox_value** in,ox_value* out) {
             out->control_input_axes[count++]=in[0]->control_input_axes[start];
         }
         out->control_count=count;
-    } else if(n->opcode==34u && (lwm_read_u32(n->params+4u)==6u || lwm_read_u32(n->params+4u)==7u)) {
+        out->shape=in[0]->shape;
+        OX_REQUIRE(g,out->shape.rank==1u,"ONNX metadata Slice requires a vector");
+        out->shape.dimensions[0]=(int32_t)count;
+        return;
+    } else if(n->opcode==34u && (lwm_read_u32(n->params+4u)==6u || lwm_read_u32(n->params+4u)==7u ||
+                                lwm_read_u32(n->params+4u)==OX_CONTROL_F64)) {
+        uint32_t target=lwm_read_u32(n->params+4u);
         out->control_count=in[0]->control_count;
         for(i=0u;i<out->control_count;++i) {
-            OX_REQUIRE(g,lwm_read_u32(n->params+4u)==7u ||
+            OX_REQUIRE(g,target!=6u ||
                        (in[0]->controls[i]>=INT32_MIN && in[0]->controls[i]<=INT32_MAX),
                        "ONNX shape Cast exceeds INT32 bounds");
+            OX_REQUIRE(g,target!=OX_CONTROL_F64 ||
+                       ((fixed_graph || in[0]->control_input_axes[i]==0u) &&
+                        in[0]->controls[i]>=-INT64_C(9007199254740992) &&
+                        in[0]->controls[i]<=INT64_C(9007199254740992)),
+                       "ONNX shape Cast requires an exact double control");
             out->controls[i]=in[0]->controls[i];
             out->control_input_axes[i]=in[0]->control_input_axes[i];
             out->control_tensor[i]=in[0]->control_tensor[i];
         }
+        if(target==OX_CONTROL_F64 || in[0]->shape.dtype==OX_CONTROL_F64) {
+            out->shape=in[0]->shape;
+            out->shape.dtype=target==OX_CONTROL_F64?OX_CONTROL_F64:ox_dtype(g,target);
+            return;
+        }
+    } else if(n->opcode==22u && fixed_graph) {
+        uint32_t a=in[0]->control_count,b=in[1]->control_count;
+        OX_REQUIRE(g,in[1]->metadata && in[0]->shape.dtype==LW_DTYPE_I64 &&
+                   in[1]->shape.dtype==LW_DTYPE_I64 && (a==b || a==1u || b==1u),
+                   "ONNX shape Sub requires broadcastable int64 controls");
+        ox_numeric_shape(g,n,in,out);
+        OX_REQUIRE(g,out->shape.rank<=1u && a!=0u && b!=0u,"ONNX shape Sub requires scalars or vectors");
+        out->metadata=1u; out->control_count=a>b?a:b;
+        for(i=0u;i<out->control_count;++i) {
+            int64_t x=in[0]->controls[a==1u?0u:i],y=in[1]->controls[b==1u?0u:i];
+            OX_REQUIRE(g,(y<=0 || x>=INT64_MIN+y) && (y>=0 || x<=INT64_MAX+y),
+                       "ONNX shape Sub overflow");
+            out->controls[i]=x-y;
+        }
+        return;
     } else if(strcmp(n->op,"Squeeze")==0 || strcmp(n->op,"Unsqueeze")==0 ||
               strcmp(n->op,"Reshape")==0) {
         out->control_count=in[0]->control_count; memcpy(out->controls,in[0]->controls,sizeof(out->controls));
         memcpy(out->control_input_axes,in[0]->control_input_axes,sizeof(out->control_input_axes));
         memcpy(out->control_tensor,in[0]->control_tensor,sizeof(out->control_tensor));
-    } else {
-        char message[112];
-        (void)snprintf(message,sizeof(message),"ONNX unsupported shape operator: %s (%s)",n->op,g->values[n->output].name);
-        ox_bad(g,LW_STATUS_UNSUPPORTED,message);
-    }
+    } else ox_bad(g,LW_STATUS_UNSUPPORTED,"ONNX unsupported shape operator");
     if(strcmp(n->op,"Shape")!=0) {
         ox_numeric_shape(g,n,in,out);
         out->metadata=1u;
@@ -960,6 +1038,7 @@ static void ox_check_attributes(ox_graph* g,ox_node* n) {
     case 26u: allowed=",mode,padding_mode,align_corners,"; break;
     case 31u: allowed=",axis,largest,sorted,"; break;
     case 50u: allowed=",reduction,"; break;
+    case LW_OP_ARGMAX: allowed=",axis,keepdims,select_last_index,"; break;
     case 49u: allowed=",fmod,"; break;
     case 47u: allowed=",equation,"; break;
     case 41u: allowed=",batch_dims,"; break;
@@ -987,7 +1066,7 @@ static void ox_arity(ox_graph* g,ox_node* n) {
     else if(n->opcode==2u || n->opcode==3u || n->opcode==4u || n->opcode==14u ||
             n->opcode==16u || n->opcode==22u || n->opcode==24u || n->opcode==26u ||
             n->opcode==29u || n->opcode==31u || n->opcode==33u || n->opcode==40u || n->opcode==41u || n->opcode==42u || n->opcode==47u ||
-            n->opcode==48u || n->opcode==49u) lo=hi=2u;
+            n->opcode==48u || n->opcode==49u || n->opcode==LW_OP_LESS) lo=hi=2u;
     else if(n->opcode==35u || n->opcode==39u || n->opcode==45u || n->opcode==50u) lo=hi=3u;
     else if((n->opcode==38u && g->opset>=13u) ||
             ((n->opcode==36u || n->opcode==37u || n->opcode==8u) && g->opset>=18u &&
@@ -1063,6 +1142,116 @@ static int ox_fold_shape_scalar(ox_graph* g,ox_node* n,ox_value** in,ox_value* o
     n->emitted=0u;
     return 1;
 }
+static void ox_fold_buffer(ox_graph* g,ox_value* out,size_t bytes) {
+    if(out->owned==NULL && bytes!=0u) {
+        OX_REQUIRE(g,bytes<=OX_MAX_BYTES-g->constant_bytes,"ONNX folded constant budget");
+        out->owned=(uint8_t*)calloc(bytes,1u);
+        if(out->owned==NULL) ox_bad(g,LW_STATUS_OUT_OF_MEMORY,"ONNX folded constant allocation");
+        g->constant_bytes+=bytes;
+    } else if(out->owned!=NULL) OX_REQUIRE(g,bytes==out->bytes,"ONNX constant shape varies");
+    out->raw=out->owned; out->bytes=bytes;
+    out->constant=1u; out->ready=1u;
+}
+
+static void ox_materialize_controls(ox_graph* g,ox_value* value,int fixed_graph) {
+    uint32_t i,width;
+    OX_REQUIRE(g,value->metadata && (value->shape.dtype==LW_DTYPE_I32 || value->shape.dtype==LW_DTYPE_I64),
+               "ONNX numeric shape input requires int32 or int64 controls");
+    width=value->shape.dtype==LW_DTYPE_I32?4u:8u;
+    ox_fold_buffer(g,value,(size_t)value->control_count*width);
+    for(i=0u;i<value->control_count;++i) {
+        uint8_t* destination=value->owned+i*width;
+        OX_REQUIRE(g,fixed_graph || value->control_input_axes[i]==0u,"ONNX numeric shape input must be static");
+        if(width==8u) ox_put64(destination,(uint64_t)value->controls[i]);
+        else ox_put32(destination,(uint32_t)value->controls[i]);
+    }
+}
+
+static uint32_t ox_read_float_fill(ox_graph* g,ox_reader r) {
+    unsigned f,w;
+    uint32_t bits=0u,type=0u,have_value=0u,rank=0u;
+    while(ox_tag(g,&r,&f,&w)) {
+        if(f==1u && w==2u) {
+            ox_reader dims=ox_child(g,&r);
+            OX_REQUIRE(g,++rank==1u && ox_var(g,&dims)==1u && dims.p==dims.end,
+                       "ONNX ConstantOfShape fill shape");
+        } else if(f==1u && w==0u) {
+            OX_REQUIRE(g,++rank==1u && ox_var(g,&r)==1u,"ONNX ConstantOfShape fill shape");
+        } else if(f==2u && w==0u) {
+            OX_REQUIRE(g,type==0u && ox_var(g,&r)==1u,"ONNX ConstantOfShape requires float fill");
+            type=1u;
+        } else if((f==4u || f==9u) && w==2u) {
+            ox_reader data=ox_child(g,&r);
+            OX_REQUIRE(g,++have_value==1u && data.end-data.p==4,"ONNX ConstantOfShape fill size");
+            bits=lwm_read_u32(data.p);
+        } else if(f==4u && w==5u) {
+            OX_REQUIRE(g,++have_value==1u,"ONNX ConstantOfShape duplicate fill");
+            bits=ox_fixed(g,&r);
+        } else if(f==8u && w==2u) ox_skip(g,&r,w);
+        else ox_bad(g,LW_STATUS_UNSUPPORTED,"ONNX ConstantOfShape fill encoding");
+    }
+    OX_REQUIRE(g,type==1u && rank==1u && have_value==1u &&
+               (bits&UINT32_C(0x7fffffff))<=UINT32_C(0x7f800000),"ONNX ConstantOfShape invalid fill");
+    return bits;
+}
+
+static int ox_fold_shape_tensor(ox_graph* g,ox_node* n,const ox_value* input,ox_value* out,int fixed_graph) {
+    uint32_t axis,rank;
+    size_t elements=1u,i;
+    if(strcmp(n->op,"EyeLike")==0) {
+        uint32_t rows,cols,diagonal;
+        OX_REQUIRE(g,(fixed_graph || input->constant) && input->shape.rank==2u &&
+                   input->shape.dtype==LW_DTYPE_F32 && n->attr_count==0u,
+                   "ONNX EyeLike requires a fixed float matrix and the default diagonal");
+        rows=(uint32_t)input->shape.dimensions[0]; cols=(uint32_t)input->shape.dimensions[1];
+        OX_REQUIRE(g,rows!=0u && cols!=0u && rows<=OX_MAX_BYTES/4u/cols,"ONNX EyeLike size");
+        diagonal=rows<cols?rows:cols;
+        out->shape=input->shape;
+        ox_fold_buffer(g,out,(size_t)rows*cols*4u);
+        for(i=0u;i<diagonal;++i) ox_float(out->owned+(i*cols+i)*4u,1.0f);
+    } else if(strcmp(n->op,"ConstantOfShape")==0) {
+        const ox_attr* fill=ox_attr_find(n,"value");
+        uint32_t bits;
+        OX_REQUIRE(g,input->metadata && input->shape.dtype==LW_DTYPE_I64 && input->shape.rank==1u &&
+                   n->attr_count==(fill==NULL?0u:1u) && (fill==NULL || fill->type==4u),
+                   "ONNX ConstantOfShape requires a shape vector and optional float fill");
+        bits=fill==NULL?0u:ox_read_float_fill(g,fill->tensor);
+        rank=input->control_count;
+        out->shape.dtype=LW_DTYPE_F32; out->shape.rank=rank;
+        for(axis=0u;axis<rank;++axis) {
+            int64_t dim=input->controls[axis];
+            OX_REQUIRE(g,(fixed_graph || input->control_input_axes[axis]==0u) && dim>=0 && dim<=INT32_MAX &&
+                       (dim==0 || elements<=OX_MAX_BYTES/4u/(uint32_t)dim),
+                       "ONNX ConstantOfShape requires bounded fixed extents");
+            elements*=(uint32_t)dim; out->shape.dimensions[axis]=(int32_t)dim;
+        }
+        ox_fold_buffer(g,out,elements*4u);
+        for(i=0u;i<elements;++i) ox_put32(out->owned+i*4u,bits);
+    } else if(strcmp(n->op,"NonZero")==0) {
+        size_t selected=0u,index=0u;
+        OX_REQUIRE(g,input->constant && input->shape.dtype==LW_DTYPE_F32 && input->shape.rank!=0u &&
+                   n->attr_count==0u,"ONNX NonZero requires a constant float tensor");
+        elements=input->bytes/4u; rank=input->shape.rank;
+        for(i=0u;i<elements;++i)
+            if((lwm_read_u32(input->raw+i*4u)&UINT32_C(0x7fffffff))!=0u) ++selected;
+        OX_REQUIRE(g,selected<=OX_MAX_BYTES/8u/rank,"ONNX NonZero result budget");
+        out->shape.dtype=LW_DTYPE_I64; out->shape.rank=2u;
+        out->shape.dimensions[0]=(int32_t)rank; out->shape.dimensions[1]=(int32_t)selected;
+        ox_fold_buffer(g,out,selected*rank*8u);
+        for(i=0u;i<elements;++i) {
+            size_t item=i;
+            if((lwm_read_u32(input->raw+i*4u)&UINT32_C(0x7fffffff))==0u) continue;
+            for(axis=rank;axis!=0u;) {
+                size_t dimension=(uint32_t)input->shape.dimensions[--axis];
+                ox_put64(out->owned+((size_t)axis*selected+index)*8u,item%dimension);
+                item/=dimension;
+            }
+            ++index;
+        }
+    } else return 0;
+    n->emitted=0u;
+    return 1;
+}
 static void ox_lower(ox_graph* g,unsigned pass) {
     int fixed_graph=1;
     uint32_t i,j;
@@ -1080,6 +1269,7 @@ static void ox_lower(ox_graph* g,unsigned pass) {
     }
     for(i=0u;i<g->node_count;++i) {
         ox_node* n=&g->nodes[i]; ox_value* in[8]; ox_value* out=&g->values[n->output];
+        g->lowering=n;
         if(strcmp(n->op,"Constant")==0) { n->emitted=0u; continue; }
         if(strcmp(n->op,"Identity")==0) {
             uint32_t root;
@@ -1088,11 +1278,18 @@ static void ox_lower(ox_graph* g,unsigned pass) {
             OX_REQUIRE(g,g->values[root].ready,"ONNX graph not topologically ordered");
             out->alias=root; out->ready=1u; n->emitted=0u; continue;
         }
-        n->opcode=ox_opcode(n->op); ox_arity(g,n); ox_check_attributes(g,n);
+        n->opcode=ox_opcode(n->op); ox_arity(g,n);
         for(j=0u;j<n->count;++j) {
             OX_REQUIRE(g,n->inputs[j]!=OX_NONE,"ONNX omitted input unsupported");
             in[j]=&g->values[ox_root(g,n->inputs[j])];
             OX_REQUIRE(g,in[j]->ready,"ONNX graph not topologically ordered");
+        }
+        if(n->opcode==0u && n->split_count==0u && ox_fold_shape_tensor(g,n,in[0],out,fixed_graph)) continue;
+        ox_check_attributes(g,n);
+        if(n->opcode==33u && in[1]->metadata && in[1]->shape.dtype==LW_DTYPE_I64 &&
+           in[1]->shape.rank==1u && in[1]->control_count==0u) {
+            out->alias=(uint32_t)(in[0]-g->values); out->ready=1u; n->emitted=0u;
+            continue;
         }
         if(ox_fold_shape_scalar(g,n,in,out,fixed_graph)) continue;
         if(n->gemm_product)
@@ -1108,13 +1305,25 @@ static void ox_lower(ox_graph* g,unsigned pass) {
         }
         if(strcmp(n->op,"Shape")==0) {
             OX_REQUIRE(g,n->count==1u && n->attr_count==0u,"ONNX Shape contract");
-            ox_metadata(g,n,in,out); n->emitted=0u; continue;
+            ox_metadata(g,n,in,out,fixed_graph); n->emitted=0u; continue;
         }
-        OX_REQUIRE(g,n->opcode!=0u || n->split_count!=0u,"ONNX operator unsupported"); ox_params(g,n,in);
+        if(n->opcode==0u && n->split_count==0u)
+            ox_bad(g,LW_STATUS_UNSUPPORTED,"ONNX operator unsupported");
+        ox_params(g,n,in);
+        if(n->opcode==LW_OP_TILE && in[0]->metadata && !in[0]->constant)
+            ox_materialize_controls(g,in[0],fixed_graph);
+        if(in[0]->shape_folded && !in[0]->metadata &&
+           (n->opcode==11u || n->opcode==13u || n->opcode==16u)) {
+            ox_numeric_shape(g,n,in,out);
+            out->constant=1u; out->shape_folded=1u;
+            out->raw=in[0]->raw; out->bytes=in[0]->bytes; n->emitted=0u;
+            continue;
+        }
         if(n->opcode==48u) {
             uint32_t count=in[0]->control_count;
             OX_REQUIRE(g,in[0]->metadata && in[1]->metadata &&
-                       in[0]->shape.dtype==LW_DTYPE_I64 && in[1]->shape.dtype==LW_DTYPE_I64 &&
+                       (in[0]->shape.dtype==LW_DTYPE_I64 || in[0]->shape.dtype==OX_CONTROL_F64) &&
+                       in[1]->shape.dtype==in[0]->shape.dtype &&
                        in[0]->shape.rank==1u && in[1]->shape.rank==1u &&
                        count==in[1]->control_count,"ONNX Max requires matching integer shape vectors");
             out->shape=in[0]->shape; out->metadata=1u; out->ready=1u;
@@ -1136,7 +1345,7 @@ static void ox_lower(ox_graph* g,unsigned pass) {
             n->emitted=0u;
             continue;
         }
-        if(n->opcode!=39u && n->opcode!=46u && !((n->opcode==40u || n->opcode==41u || n->opcode==50u) && in[0]->constant) && in[0]->metadata) { ox_metadata(g,n,in,out); n->emitted=0u; continue; }
+        if(n->opcode!=39u && n->opcode!=46u && !((n->opcode==40u || n->opcode==41u || n->opcode==50u) && in[0]->constant) && in[0]->metadata) { ox_metadata(g,n,in,out,fixed_graph); n->emitted=0u; continue; }
         for(j=1u;j<n->lowered_count;++j)
             OX_REQUIRE(g,!in[j]->metadata || ((n->opcode==41u || n->opcode==49u || n->opcode==50u) && in[j]->constant) || n->opcode==39u || ((n->opcode==33u || n->opcode==40u) && j==1u),
                        g->values[n->output].name);
@@ -1164,6 +1373,7 @@ static void ox_lower(ox_graph* g,unsigned pass) {
             OX_REQUIRE(g,unresolved<=1u,"ONNX dynamic Reshape multiple varying axes");
         }
     }
+    g->lowering=NULL;
 }
 static size_t ox_align(size_t n) { return (n+7u)&~(size_t)7u; }
 static void ox_serialize(ox_graph* g,lw_model* model) {

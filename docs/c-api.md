@@ -58,6 +58,40 @@ optional direction correction.
 Paths passed to the library are UTF-8. The Windows implementation converts to
 UTF-16 before opening a file.
 
+## CTC character allowlists and blocklists
+
+Use `lw_recognizer_create_with_character_filter` for cropped text lines or
+`lw_ocr_create_with_character_filter` for full OCR. The filter lasts for the
+life of the handle and applies to all its OCR workers. Use the matching model
+dictionary. These are additive extension exports outside the frozen Tiny ABI.
+
+- Each list is a NUL-terminated UTF-8 string of Unicode characters. `NULL`
+  permits all characters for the allowlist and blocks none for the blocklist.
+  An empty allowlist permits no text characters. A blocklist entry takes precedence.
+- Every code point in a multi-code-point label must be allowed. To permit
+  spaces when an allowlist is active, include an ASCII space explicitly.
+- At each time step the recognizer chooses among the permitted classes and the
+  CTC blank. It then collapses repeats and blanks. A denied `O` can therefore
+  let `0` win the same time step. Emitted confidences use the permitted classes
+  and blank as the probability distribution.
+
+```c
+lw_recognizer* rec = NULL;
+lw_error error;
+lw_error_init(&error);
+lw_status status = lw_recognizer_create_with_character_filter(
+    "rec.onnx", "ppocr_keys.txt", "0123456789.", NULL, NULL, &rec, &error);
+/* On success use lw_recognizer_recognize_bgr_u8 and lw_recognizer_free. */
+```
+
+```sh
+lw-recognize-ppm rec.onnx ppocr_keys.txt crop.ppm --allow-chars "0123456789."
+lw-ocr-ppm det.onnx cls.onnx rec.onnx ppocr_keys.txt page.ppm 960 --block-chars "Oo"
+```
+
+The same trailing options are accepted by `lw-detect-ppm --seal-rec`. In the
+document WinForms Demo, empty fields mean the corresponding list is omitted.
+
 ## `struct_size` compatibility
 
 The stable REC, CLS, DET, and full-OCR option structures accept a prefix-sized

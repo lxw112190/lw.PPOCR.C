@@ -55,7 +55,12 @@ enum {
     LW_OP_SHAPE_TO_FLOAT = 46,
     LW_OP_BATCH_ROW_DOT = 47,
     LW_OP_INT64_MOD = 49,
-    LW_OP_SCATTER_ND = 50
+    LW_OP_SCATTER_ND = 50,
+    LW_OP_ARGMAX = 51,
+    LW_OP_ABS = 52,
+    LW_OP_NEG = 53,
+    LW_OP_LESS = 54,
+    LW_OP_F32_MOD = 55
 };
 
 #endif

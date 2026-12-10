@@ -10,6 +10,7 @@ includes its own manifest.
 | `doc_ori` | Classify the orientation of an entire page for correction |
 | `*_PP-OCRv5_mobile_rec` | Choose one of [11 language or script recognizers](multilingual.md) with its matching dictionary |
 | `PP-DocLayoutV3` | Find layout regions, reading order, and masks. Fetch this ONNX through Git LFS. |
+| `PP-DocLayoutV4` | Find 25 region classes, quadrilaterals, reading order, and page deformation. Fetch this ONNX through Git LFS. |
 | `PP-LCNet_x1_0_table_cls` | Classify wired and wireless tables |
 | `SLANet_plus` | Extract cell geometry and table structure for HTML export |
 | `UVDoc` | Flatten curved documents to a same-size BGR8 image |
@@ -92,6 +93,38 @@ The test requires NumPy, OpenCV and ONNX Runtime.
 ```sh
 python tests/test_document_layout_reference.py --library path/to/lw_ppocr_c.dll --model models/extensions/PP-DocLayoutV3/inference.onnx --sample models/ppocrv6-tiny/sample.jpg
 ```
+
+## PP-DocLayoutV4 and region rectification
+
+PP-DocLayoutV4 accepts a BGR page and predicts region classes, four corners per
+region, reading order, and page deformation. The runtime loads the official
+ONNX directly. Class IDs follow `label_list` in `PP-DocLayoutV4/inference.yml`.
+
+1. Create a handle with `lw_document_layout_v4_create` and run
+   `lw_document_layout_v4_run_bgr_u8`. Call `lw_document_layout_free` when done.
+2. Pass the output to `lw_document_layout_v4_regions` for sorted, filtered
+   regions. The Demo uses a confidence threshold of `0.5`.
+3. Pass one region and the page deformation to `lw_document_layout_v4_rectify_bgr_u8`.
+   Query the packed BGR size with a null output buffer, allocate it, and call
+   again. The crop uses a plain mask when correction confidence is low. For
+   quarter-turn pages it rotates the pixels exactly. For significant rotation,
+   shear, or keystone it samples through a page homography. Pixels outside the
+   region are white. The returned crops can feed OCR or table recognition.
+
+```sh
+git lfs pull --include="models/extensions/PP-DocLayoutV4/inference.onnx"
+lw-detect-ppm models/extensions/PP-DocLayoutV4/inference.onnx page.ppm --layout-v4
+lw-detect-ppm models/extensions/PP-DocLayoutV4/inference.onnx page.ppm --layout-v4 --rectify-region 1 crop.ppm
+lw-ocr-ppm det.onnx cls.onnx rec.onnx ppocr_keys.txt crop.ppm 960
+```
+
+区域序号是命令输出中的 `index`。WinForms 中选择「版面分析 V4」，填入区域序号即可预览矫正后的裁剪图。填 `0` 则显示原图和所有区域轮廓。
+
+Configure with `-DLW_TEST_DOCUMENT_LAYOUT_V4=ON` to compare the C runtime's six
+output tensors with ONNX Runtime, then rectify a region on a 90° rotated page
+and recognize its title. The
+`document_layout_v4_geometry` test covers reading-order cycles, crop sizing,
+lossless quarter turns, and perspective correction without loading the model.
 
 ## Seal text detection
 
@@ -207,7 +240,9 @@ validates execution and coordinate labeling. Accuracy requires a transcript.
 ## Sources and comparison baseline
 
 The model manifests record the PaddlePaddle source revisions and SHA-256
-checksums. The extension assets were obtained through the model packages
+checksums. The V4 model is the official ONNX distributed byte-for-byte in the
+[DocLayoutV4 model package 1.0.0](https://www.nuget.org/packages/Sdcb.SimdPaddleOCR.Models.DocLayoutV4/1.0.0).
+The earlier extension assets were obtained through the model packages
 cataloged in [SimdPaddleOCR.Models at `16f58c95`](https://github.com/sdcb/SimdPaddleOCR.Models/tree/16f58c95c418205c259272bd3f52ac0e88c4152b).
 The 11 PP-OCRv5 ONNX models and their matching dictionaries were taken from
 the corresponding 1.0.0 model packages. The document orientation ONNX was

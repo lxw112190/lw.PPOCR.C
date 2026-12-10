@@ -728,13 +728,13 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         for (i = 0u; i < count; ++i, value += step) ((int64_t*)(void*)output)[i] = value;
         return LW_STATUS_OK;
     }
-    if (op == LW_OP_TOPK) {
+    if (op == LW_OP_TOPK || op == LW_OP_ARGMAX) {
         uint32_t axis_index;
         uint64_t outer = 1u, inner = 1u;
         int64_t axis;
         float* values;
         int64_t* indices;
-        if (input_count != 1u || output_count != 2u) return LW_STATUS_INVALID_SHAPE;
+        if (input_count != 1u || output_count != (op == LW_OP_TOPK ? 2u : 1u)) return LW_STATUS_INVALID_SHAPE;
         index = lwm_read_u32(node + 8u);
         input_tensors[0] = &session->tensors[index];
         inputs[0] = tensor_input_data(session, index, graph_input_index, graph_input);
@@ -744,6 +744,25 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         for (axis_index = 0u; axis_index < input_tensors[0]->rank; ++axis_index) {
             if (axis_index < (uint32_t)axis) outer *= (uint32_t)input_tensors[0]->dimensions[axis_index];
             if (axis_index > (uint32_t)axis) inner *= (uint32_t)input_tensors[0]->dimensions[axis_index];
+        }
+        if (op == LW_OP_ARGMAX) {
+            uint32_t extent = (uint32_t)input_tensors[0]->dimensions[axis];
+            uint32_t last = lwm_read_u32(params + 12u);
+            uint64_t row, column;
+            indices = (int64_t*)(void*)tensor_output_data(session, lwm_read_u32(node + 40u));
+            if (inputs[0] == NULL || indices == NULL) return LW_STATUS_INVALID_SHAPE;
+            for (row = 0u; row < outer; ++row) {
+                for (column = 0u; column < inner; ++column) {
+                    const float* lane = inputs[0] + row * extent * inner + column;
+                    uint32_t best = 0u, current;
+                    for (current = 1u; current < extent; ++current) {
+                        float value = lane[current * inner], maximum = lane[best * inner];
+                        if (value > maximum || (last != 0u && value == maximum)) best = current;
+                    }
+                    indices[row * inner + column] = (int64_t)best;
+                }
+            }
+            return LW_STATUS_OK;
         }
         values = tensor_output_data(session, lwm_read_u32(node + 40u));
         indices = (int64_t*)(void*)tensor_output_data(session, lwm_read_u32(node + 44u));
@@ -768,7 +787,7 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
     index = lwm_read_u32(node + 40);
     output_tensor = &session->tensors[index];
     output = tensor_output_data(session, index);
-    if (output == NULL || (op != LW_OP_CAST && op != LW_OP_GREATER && op != LW_OP_INT64_MOD && op != LW_OP_EXPAND &&
+    if (output == NULL || (op != LW_OP_CAST && op != LW_OP_GREATER && op != LW_OP_LESS && op != LW_OP_INT64_MOD && op != LW_OP_EXPAND &&
                            output_tensor->dtype != LW_DTYPE_F32 &&
                            !(integer_reduction && output_tensor->dtype == LW_DTYPE_I32))) {
         return LW_STATUS_UNSUPPORTED;
@@ -1249,12 +1268,18 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         return LW_STATUS_OK;
     case LW_OP_FLOOR:
     case LW_OP_LOG:
+    case LW_OP_ABS:
+    case LW_OP_NEG:
     case LW_OP_CLIP: {
         uint64_t i, count = tensor_element_count(output_tensor);
         if (op == LW_OP_FLOOR) {
             for (i = 0u; i < count; ++i) output[i] = floorf(inputs[0][i]);
         } else if (op == LW_OP_LOG) {
             for (i = 0u; i < count; ++i) output[i] = logf(inputs[0][i]);
+        } else if (op == LW_OP_ABS) {
+            for (i = 0u; i < count; ++i) output[i] = fabsf(inputs[0][i]);
+        } else if (op == LW_OP_NEG) {
+            for (i = 0u; i < count; ++i) output[i] = -inputs[0][i];
         } else {
             float minimum = inputs[1][0], maximum = inputs[2][0];
             for (i = 0u; i < count; ++i) {
@@ -1267,11 +1292,13 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         return LW_STATUS_OK;
     }
     case LW_OP_INT64_MOD:
+    case LW_OP_F32_MOD:
     case LW_OP_GREATER:
+    case LW_OP_LESS:
     case LW_OP_WHERE: {
         const uint8_t* condition = (const uint8_t*)(const void*)inputs[0];
         uint64_t strides[3][LW_MAX_DIMS] = {{0}};
-        uint64_t i, count = op == LW_OP_GREATER ? output_tensor->byte_size :
+        uint64_t i, count = (op == LW_OP_GREATER || op == LW_OP_LESS) ? output_tensor->byte_size :
                             op == LW_OP_INT64_MOD ? output_tensor->byte_size / sizeof(int64_t) :
                             tensor_element_count(output_tensor);
         uint32_t k;
@@ -1305,6 +1332,10 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
                 ((int64_t*)(void*)output)[i] = remainder;
             } else if (op == LW_OP_GREATER)
                 ((uint8_t*)(void*)output)[i] = (uint8_t)(inputs[0][offset[0]] > inputs[1][offset[1]]);
+            else if (op == LW_OP_LESS)
+                ((uint8_t*)(void*)output)[i] = (uint8_t)(inputs[0][offset[0]] < inputs[1][offset[1]]);
+            else if (op == LW_OP_F32_MOD)
+                output[i] = fmodf(inputs[0][offset[0]], inputs[1][offset[1]]);
             else
                 output[i] = condition[offset[0]] ? inputs[1][offset[1]] : inputs[2][offset[2]];
         }
@@ -2282,9 +2313,17 @@ lw_status lw_execute_session_f32_ctc_greedy(
     lw_session* session, const float* input, uint64_t input_element_count,
     uint32_t* best_indices, float* best_probabilities, uint32_t time_steps,
     uint32_t class_count, lw_execution_profile* profile, lw_error* error) {
+    return lw_execute_session_f32_ctc_greedy_filtered(session, input, input_element_count, best_indices,
+        best_probabilities, time_steps, class_count, NULL, profile, error);
+}
+
+lw_status lw_execute_session_f32_ctc_greedy_filtered(
+    lw_session* session, const float* input, uint64_t input_element_count,
+    uint32_t* best_indices, float* best_probabilities, uint32_t time_steps,
+    uint32_t class_count, const uint8_t* mask, lw_execution_profile* profile, lw_error* error) {
     uint32_t logits_index;
     uint32_t softmax_node_index;
-    lw_packed_ctc_projection projection;
+    lw_packed_ctc_projection projection = {0};
     const float* logits;
     int fused_projection;
     int neon_projection;
@@ -2311,8 +2350,8 @@ lw_status lw_execute_session_f32_ctc_greedy(
         return LW_STATUS_UNSUPPORTED;
     }
     softmax_node_index = session->model->info.node_count - 1u;
-    fused_projection = match_packed_ctc_projection(session, input, logits_index, time_steps,
-                                                   class_count, profile, &projection);
+    fused_projection = mask == NULL && match_packed_ctc_projection(session, input, logits_index, time_steps,
+                                                                   class_count, profile, &projection);
     neon_projection = fused_projection && lw_simd_level_is_neon(session->cpu.simd);
     if (profile != NULL) {
         if (profile->ctc_greedy_invocations != UINT64_MAX) {
@@ -2410,7 +2449,10 @@ lw_status lw_execute_session_f32_ctc_greedy(
         started = profile->clock(profile->clock_context);
     }
     if (!softmax_done) {
-        status = fused_projection && !neon_projection
+        if (mask != NULL)
+            status = lw_ctc_greedy_softmax_masked_f32(logits, mask, best_indices, best_probabilities,
+                                                      time_steps, class_count);
+        else status = fused_projection && !neon_projection
                  ? lw_ctc_emitted_softmax_contiguous_f32(
                        logits, best_indices, best_probabilities, time_steps, class_count)
                  : lw_ctc_greedy_softmax_contiguous_f32(

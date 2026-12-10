@@ -1,3 +1,4 @@
+#include "character_filter_args.h"
 #include "lw_infer.h"
 
 /* Minimal REC example: load one P6 PPM crop, call the public ABI, print UTF-8. */
@@ -12,6 +13,8 @@
 #endif
 
 static int demo_main(int argc, char** argv) {
+    const char* allowed = NULL;
+    const char* blocked = NULL;
     lw_recognizer* recognizer = NULL;
     lw_recognizer_info info;
     lw_recognition_result recognition;
@@ -21,8 +24,13 @@ static int demo_main(int argc, char** argv) {
     lw_status status;
     int result = 1;
     memset(&image, 0, sizeof(image));
+    if (!lw_example_parse_character_filter(&argc, argv, 4,
+                                           &allowed, &blocked)) {
+        fprintf(stderr, "duplicate character filter option\n");
+        return 2;
+    }
     if (argc != 4) {
-        fprintf(stderr, "usage: lw-recognize-ppm <rec.lwm> <dictionary.txt> <image.ppm>\n");
+        fprintf(stderr, "usage: lw-recognize-ppm <rec.lwm> <dictionary.txt> <image.ppm> [--allow-chars UTF8] [--block-chars UTF8]\n");
         return 2;
     }
     if (!lw_example_ppm_image_load_bgr(argv[3], &image) || image.width > UINT32_MAX / 3u) {
@@ -30,7 +38,8 @@ static int demo_main(int argc, char** argv) {
         goto cleanup;
     }
     lw_error_init(&error);
-    status = lw_recognizer_create(argv[1], argv[2], NULL, &recognizer, &error);
+    status = lw_recognizer_create_with_character_filter(argv[1], argv[2], allowed,
+                                                         blocked, NULL, &recognizer, &error);
     if (status != LW_STATUS_OK) {
         fprintf(stderr, "create failed: %s: %s\n", lw_status_string(status), error.message);
         goto cleanup;
