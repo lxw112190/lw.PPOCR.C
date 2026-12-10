@@ -58,6 +58,7 @@ if(LW_BUILD_HTTP_DEMO)
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(DIRECTORY examples/http-server/www/
         DESTINATION www)
+    install(FILES examples/http-server/third_party/stb-LICENSE.txt DESTINATION licenses)
 endif()
 install(DIRECTORY docs/
     DESTINATION docs

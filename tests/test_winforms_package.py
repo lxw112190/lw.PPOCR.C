@@ -62,7 +62,8 @@ def main() -> int:
             raise ValueError("package inventory differs from checksum manifest")
         for name in ("lw.PPOCR.C.WinForms.exe", "lw.PPOCR.C.WinForms.exe.config", "lw_ppocr_c.dll",
                      "source/LwPpocrDemo.csproj", "README.md", "LICENSE", "BUILD-INFO.txt",
-                     "models/det.onnx", "models/small/rec.onnx", "models/medium/rec.onnx"):
+                     "models/det.onnx", "models/small/rec.onnx", "models/medium/rec.onnx",
+                     "models/extensions/PP-DocLayoutV4/inference.onnx"):
             if name not in checksums or (package / name).stat().st_size == 0:
                 raise ValueError(f"missing required WinForms asset: {name}")
         references = ["mscorlib", "System", "System.Core", "System.Drawing", "System.Windows.Forms"]
@@ -81,7 +82,7 @@ def main() -> int:
         for name, sha in checksums.items():
             if digest(package / name) != sha:
                 raise ValueError(f"smoke modified packaged file: {name}")
-        print(f"exact WinForms ZIP, {len(checksums)} hashes and six OCR cases: PASS")
+        print(f"exact WinForms ZIP, {len(checksums)} hashes, OCR filters and layout: PASS")
     return 0
 
 

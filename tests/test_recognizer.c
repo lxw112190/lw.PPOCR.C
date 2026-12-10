@@ -8,15 +8,53 @@ static int expect_status(lw_status actual, lw_status expected) {
     return actual == expected;
 }
 
+typedef struct alignment_check {
+    uint32_t count;
+    uint32_t last_end;
+    int invalid;
+} alignment_check;
+
+static void check_span(void* context, uint32_t line, const lw_ctc_span* span,
+                       uint32_t steps, uint32_t resized, uint32_t tensor) {
+    alignment_check* check = (alignment_check*)context;
+    if (line != 0u || span->text_utf8 == NULL || span->text_bytes == 0u ||
+        span->start_column < check->last_end || span->end_column <= span->start_column ||
+        span->end_column > steps || !(span->score >= 0.0f && span->score <= 1.0f) ||
+        resized == 0u || resized > tensor) check->invalid = 1;
+    check->last_end = span->end_column;
+    ++check->count;
+}
+
+static int check_character_boxes(void) {
+    const lw_detection_box horizontal = {0, 0, 80, 0, 80, 10, 0, 10, 1.0f, 0u};
+    const lw_detection_box vertical = {0, 0, 10, 0, 10, 80, 0, 80, 1.0f, 0u};
+    const lw_ctc_span first = {"A", 1u, 0u, 2u, 1.0f};
+    const lw_ctc_span second = {"B", 1u, 4u, 5u, 1.0f};
+    lw_polygon_point box[4];
+    if (lw_ctc_estimate_character_box(&horizontal, 0u, &first, NULL, &second, 8u, 8u, 8u,
+                                      box) != LW_STATUS_OK ||
+        box[0].x != 0.0f || box[1].x != 30.0f || box[2].y != 10.0f) return 0;
+    if (lw_ctc_estimate_character_box(&horizontal, 180u, &first, NULL, &second, 8u, 8u, 8u,
+                                      box) != LW_STATUS_OK ||
+        box[0].x != 50.0f || box[1].x != 80.0f) return 0;
+    return lw_ctc_estimate_character_box(&vertical, 0u, &first, NULL, &second, 8u, 8u, 8u,
+                                          box) == LW_STATUS_OK &&
+           box[0].y == 80.0f && box[1].y == 50.0f && box[2].x == 10.0f;
+}
+
 int main(int argc, char** argv) {
     lw_recognizer* recognizer = NULL;
     lw_recognizer* limited = NULL;
+    lw_recognizer* filtered = NULL;
     lw_recognizer_options options;
     lw_recognizer_info info;
     lw_recognition_result result;
     lw_error error;
     uint8_t source[5u * 24u];
     char* text = NULL;
+    char* override_text = NULL;
+    alignment_check check = {0};
+    lw_recognition_run_options run_options = {sizeof(run_options), 1u, NULL, NULL, check_span, &check};
     uint64_t required;
     lw_status status;
     uint32_t index;
@@ -24,6 +62,7 @@ int main(int argc, char** argv) {
     if (argc != 3) {
         return 2;
     }
+    if (!check_character_boxes()) return 1;
     for (index = 0u; index < sizeof(source); ++index) {
         source[index] = (uint8_t)((index * 37u + 11u) & 0xffu);
     }
@@ -86,6 +125,21 @@ int main(int argc, char** argv) {
         text[required - 1u] != '\0') {
         goto cleanup;
     }
+
+    status = lw_recognizer_create_with_character_filter(argv[1], argv[2], "", NULL,
+                                                        &options, &filtered, &error);
+    if (status != LW_STATUS_OK || filtered == NULL) goto cleanup;
+    override_text = (char*)malloc((size_t)required);
+    if (override_text == NULL) goto cleanup;
+    lw_recognition_result_init(&result);
+    status = lw_recognizer_recognize_bgr_u8_with_options(filtered, source, sizeof(source), 7u, 5u, 24u,
+        override_text, required, &result, &run_options, &error);
+    if (status != LW_STATUS_OK || result.required_text_capacity != required || strcmp(text, override_text) ||
+        check.invalid || check.count != result.emitted_count) goto cleanup;
+    status = lw_recognizer_recognize_bgr_u8(filtered, source, sizeof(source), 7u, 5u, 24u,
+        override_text, required, &result, &error);
+    if (status != LW_STATUS_OK || result.required_text_capacity != 1u ||
+        result.emitted_count != 0u || override_text[0] != '\0') goto cleanup;
     memset(&result, 0, sizeof(result));
     lw_error_init(&error);
     status = lw_recognizer_recognize_bgr_u8(recognizer, source, sizeof(source), 7u, 5u, 24u, text,
@@ -112,6 +166,8 @@ int main(int argc, char** argv) {
     return_code = 0;
 
 cleanup:
+    free(override_text);
+    lw_recognizer_free(filtered);
     free(text);
     lw_recognizer_free(limited);
     lw_recognizer_free(recognizer);

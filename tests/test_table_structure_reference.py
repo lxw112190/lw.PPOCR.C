@@ -13,14 +13,13 @@ import cv2
 import numpy as np
 
 
-def check_ocr_html(driver, ocr_models, assets, name, image, expected):
+def check_ocr_html(driver, ocr_models, assets, model, name, image, expected):
     ppm = Path(assets) / (name + ".ppm")
     assert cv2.imwrite(str(ppm), image)
     models = [str(ocr_models / name) for name in ("det.onnx", "cls.onnx", "rec.onnx",
                                                    "ppocr_keys.txt")]
     output = subprocess.check_output(
-        [str(driver), *models, str(ppm), "--table", str(Path(assets) / "encoder.onnx"),
-         str(Path(assets) / "decoder.bin")], encoding="utf-8")
+        [str(driver), *models, str(ppm), "--table-onnx", str(model)], encoding="utf-8")
     html = next(line.removeprefix("table_html=") for line in output.splitlines()
                 if line.startswith("table_html="))
     rows = [row.findall("td") for row in xml.fromstring(html).findall("tr")]
@@ -42,6 +41,8 @@ def main():
     pointer, u32, u64 = ct.c_void_p, ct.c_uint32, ct.c_uint64
     create = library.lw_table_structure_create
     create.argtypes = [ct.c_char_p, pointer, u64, u32, u32, ct.POINTER(pointer), pointer]
+    create_onnx = library.lw_table_structure_create_onnx
+    create_onnx.argtypes = [ct.c_char_p, u32, u32, ct.POINTER(pointer), pointer]
     run = library.lw_table_structure_run_bgr_u8
     run.argtypes = [pointer, pointer, u64, u32, u32, u32, pointer, pointer,
                     u32, ct.POINTER(u32), pointer]
@@ -63,8 +64,9 @@ def main():
         encoder = (Path(assets) / "encoder.onnx").as_posix().encode("utf-8")
         handle = pointer()
         assert create(encoder, decoder, len(decoder), 488, 488, ct.byref(handle), None) == 0
-        classifier = pointer()
+        classifier, direct = pointer(), pointer()
         try:
+            assert create_onnx(str(args.model.resolve()).encode("utf-8"), 488, 488, ct.byref(direct), None) == 0
             path = str(args.classifier.resolve()).encode("utf-8")
             assert create_classifier(path, ct.byref(classifier), None) == 0
             for name, expected in golden.items():
@@ -85,6 +87,13 @@ def main():
                 assert run(handle, image.ctypes.data, image.nbytes, width, height,
                            image.strides[0], scores.ctypes.data, corners.ctypes.data,
                            len(scores), ct.byref(steps), None) == 0
+                direct_scores, direct_corners, direct_steps = np.empty_like(scores), np.empty_like(corners), u32()
+                assert run(direct, image.ctypes.data, image.nbytes, width, height,
+                           image.strides[0], direct_scores.ctypes.data, direct_corners.ctypes.data,
+                           len(scores), ct.byref(direct_steps), None) == 0
+                assert direct_steps.value == steps.value
+                np.testing.assert_allclose(direct_scores[:steps.value], scores[:steps.value], rtol=0, atol=1e-6)
+                np.testing.assert_allclose(direct_corners[:steps.value], corners[:steps.value], rtol=0, atol=1e-5)
                 tags = scores[:steps.value].argmax(axis=1)
                 eos = np.flatnonzero(tags == 49)
                 assert eos.size, name
@@ -96,10 +105,11 @@ def main():
                 np.testing.assert_allclose(boxes, expected["boxes"], rtol=0, atol=1.25,
                                            err_msg=name)
                 check_ocr_html(args.ocr_driver.resolve(), args.ocr_models.resolve(),
-                               assets, name, image, expected)
+                               assets, args.model.resolve(), name, image, expected)
                 print(f"{name}: {len(boxes)} cell bounds and OCR table HTML match")
         finally:
             release_classifier(classifier)
+            release(direct)
             release(handle)
 
 

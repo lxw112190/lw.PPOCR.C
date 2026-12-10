@@ -85,7 +85,7 @@ static int correct_page(lw_example_ppm_image* image, uint32_t degrees) {
 static int print_table(const char* encoder, const char* decoder, const lw_example_ppm_image* image,
                        const lw_ocr_line* lines, uint32_t count, const char* text, uint64_t bytes) {
     enum { STEPS = 501, DECODER_LIMIT = 4 * 1024 * 1024 };
-    FILE* file = lw_example_open_read_utf8(decoder);
+    FILE* file = NULL;
     uint8_t* weights = NULL;
     lw_table_structure* table = NULL;
     float* predictions = NULL;
@@ -95,17 +95,23 @@ static int print_table(const char* encoder, const char* decoder, const lw_exampl
     lw_error error;
     int ok = 0;
     long size;
+    lw_status status;
     lw_error_init(&error);
-    if (file == NULL || fseek(file, 0, SEEK_END) != 0 ||
-        (size = ftell(file)) <= 0 || size > DECODER_LIMIT || fseek(file, 0, SEEK_SET) != 0)
-        goto done;
-    weights = (uint8_t*)malloc((size_t)size);
+    if (decoder == NULL) {
+        status = lw_table_structure_create_onnx(encoder, 488u, 488u, &table, &error);
+    } else {
+        file = lw_example_open_read_utf8(decoder);
+        if (file == NULL || fseek(file, 0, SEEK_END) != 0 ||
+            (size = ftell(file)) <= 0 || size > DECODER_LIMIT || fseek(file, 0, SEEK_SET) != 0)
+            goto done;
+        weights = (uint8_t*)malloc((size_t)size);
+        if (weights == NULL || fread(weights, 1u, (size_t)size, file) != (size_t)size)
+            goto done;
+        status = lw_table_structure_create(encoder, weights, (uint64_t)size, 488u, 488u, &table, &error);
+    }
     predictions = (float*)malloc(STEPS * 58u * sizeof(float));
     assignments = (uint32_t*)calloc(count == 0u ? 1u : count, sizeof(*assignments));
-    if (weights == NULL || predictions == NULL || assignments == NULL ||
-        fread(weights, 1u, (size_t)size, file) != (size_t)size)
-        goto done;
-    if (lw_table_structure_create(encoder, weights, (uint64_t)size, 488u, 488u, &table, &error) != LW_STATUS_OK ||
+    if (status != LW_STATUS_OK || predictions == NULL || assignments == NULL ||
         lw_table_structure_run_bgr_u8(table, image->pixels, image->byte_count, image->width,
             image->height, image->width * 3u, predictions, predictions + STEPS * 50u,
             STEPS, &steps, &error) != LW_STATUS_OK ||
@@ -160,7 +166,10 @@ static int demo_main(int argc, char** argv) {
         fprintf(stderr, "duplicate character filter option\n");
         return 2;
     }
-    if (argc >= 9 && strcmp(argv[argc - 3], "--table") == 0) {
+    if (argc >= 8 && strcmp(argv[argc - 2], "--table-onnx") == 0) {
+        table_encoder = argv[argc - 1];
+        argc -= 2;
+    } else if (argc >= 9 && strcmp(argv[argc - 3], "--table") == 0) {
         table_encoder = argv[argc - 2];
         table_decoder = argv[argc - 1];
         argc -= 3;
@@ -172,7 +181,7 @@ static int demo_main(int argc, char** argv) {
     if (argc < 6 || argc > 8) {
         fprintf(stderr, "usage: lw-ocr-ppm <det.lwm> <cls.lwm> <rec.lwm> "
                         "<dictionary.txt> <image.ppm> [rec-max-width [document-orientation.onnx]]\n"
-                        "           [--unwarp UVDoc.onnx] [--table encoder.onnx decoder.bin]\n"
+                        "           [--unwarp UVDoc.onnx] [--table-onnx SLANet_plus.onnx | --table encoder.onnx decoder.bin]\n"
                         "           [--allow-chars UTF8] [--block-chars UTF8]\n"
                         "rec-max-width: 192, 320, 480, 640, or 960 (default: 960)\n");
         return 2;

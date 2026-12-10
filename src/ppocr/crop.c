@@ -149,6 +149,83 @@ static double point_distance(crop_point left, crop_point right) {
     return hypot(right.x - left.x, right.y - left.y);
 }
 
+typedef struct crop_transform {
+    double a, b, c, d, e, f, g, h;
+} crop_transform;
+
+static int make_transform(const crop_point points[4], crop_transform* t) {
+    double dx1 = points[1].x - points[2].x, dx2 = points[3].x - points[2].x;
+    double dx3 = points[0].x - points[1].x + points[2].x - points[3].x;
+    double dy1 = points[1].y - points[2].y, dy2 = points[3].y - points[2].y;
+    double dy3 = points[0].y - points[1].y + points[2].y - points[3].y;
+    t->g = t->h = 0.0;
+    if (fabs(dx3) > 1.0e-12 || fabs(dy3) > 1.0e-12) {
+        double denominator = dx1 * dy2 - dx2 * dy1;
+        if (!isfinite(denominator) || fabs(denominator) <= 1.0e-12) return 0;
+        t->g = (dx3 * dy2 - dx2 * dy3) / denominator;
+        t->h = (dx1 * dy3 - dx3 * dy1) / denominator;
+    }
+    t->a = points[1].x - points[0].x + t->g * points[1].x;
+    t->b = points[3].x - points[0].x + t->h * points[3].x;
+    t->c = points[0].x;
+    t->d = points[1].y - points[0].y + t->g * points[1].y;
+    t->e = points[3].y - points[0].y + t->h * points[3].y;
+    t->f = points[0].y;
+    return 1;
+}
+
+static int transform_point(const crop_transform* t, double u, double v, double* x, double* y) {
+    double denominator = t->g * u + t->h * v + 1.0;
+    if (!isfinite(denominator) || fabs(denominator) <= 1.0e-12) return 0;
+    *x = (t->a * u + t->b * v + t->c) / denominator;
+    *y = (t->d * u + t->e * v + t->f) / denominator;
+    return isfinite(*x) && isfinite(*y);
+}
+
+lw_status lw_ctc_estimate_character_box(
+    const lw_detection_box* box, uint32_t rotation_degrees,
+    const lw_ctc_span* span, const lw_ctc_span* previous, const lw_ctc_span* next,
+    uint32_t time_steps, uint32_t resized_width, uint32_t tensor_width,
+    lw_polygon_point corners[4]) {
+    crop_point points[4];
+    crop_transform transform;
+    double left, right, scale;
+    uint32_t i;
+    int vertical;
+    if (box == NULL || span == NULL || corners == NULL || resized_width == 0u ||
+        tensor_width < resized_width || span->start_column >= span->end_column ||
+        span->end_column > time_steps || (rotation_degrees != 0u && rotation_degrees != 180u) ||
+        (previous != NULL && previous->end_column > span->start_column) ||
+        (next != NULL && (next->start_column < span->end_column || next->start_column >= time_steps)))
+        return LW_STATUS_INVALID_ARGUMENT;
+    if (!load_points(box, points) || !make_transform(points, &transform))
+        return LW_STATUS_INVALID_SHAPE;
+    vertical = floor(point_distance(points[0], points[3]) + 0.5) >=
+               1.5 * floor(point_distance(points[0], points[1]) + 0.5);
+    scale = (double)tensor_width / resized_width / time_steps;
+    left = scale * (previous == NULL ? span->start_column :
+                    ((double)previous->end_column + span->start_column) * 0.5);
+    right = scale * (next == NULL ? span->end_column :
+                     ((double)next->start_column + span->end_column) * 0.5);
+    if (rotation_degrees == 180u) {
+        double start = left;
+        left = 1.0 - right;
+        right = 1.0 - start;
+    }
+    left = fmax(0.0, fmin(1.0, left));
+    right = fmax(0.0, fmin(1.0, right));
+    for (i = 0u; i < 4u; ++i) {
+        double along = i == 0u || i == 3u ? left : right;
+        double cross = i < 2u ? 0.0 : 1.0;
+        double x, y;
+        if (!transform_point(&transform, vertical ? cross : along, vertical ? 1.0 - along : cross, &x, &y))
+            return LW_STATUS_INVALID_SHAPE;
+        corners[i].x = (float)x;
+        corners[i].y = (float)y;
+    }
+    return LW_STATUS_OK;
+}
+
 lw_status lw_crop_quad_size(const lw_detection_box* box, uint32_t* crop_width,
                             uint32_t* crop_height, uint64_t* crop_byte_count) {
     crop_point points[4];
@@ -300,20 +377,7 @@ lw_status lw_crop_quad_bgr_u8_band(const uint8_t* source, uint64_t source_byte_c
     uint32_t unrotated_width;
     uint32_t unrotated_height;
     int rotate_vertical;
-    double dx1;
-    double dx2;
-    double dx3;
-    double dy1;
-    double dy2;
-    double dy3;
-    double a;
-    double b;
-    double c;
-    double d;
-    double e;
-    double f;
-    double g = 0.0;
-    double h = 0.0;
+    crop_transform transform;
     uint64_t row_bytes;
     uint64_t required_source_bytes;
     uint32_t y;
@@ -341,27 +405,7 @@ lw_status lw_crop_quad_bgr_u8_band(const uint8_t* source, uint64_t source_byte_c
         return LW_STATUS_INVALID_ARGUMENT;
     rotate_vertical = (double)unrotated_height >= (double)unrotated_width * 1.5;
 
-    /* Solve the projective mapping from normalized crop coordinates (u, v) to
-     * the source quadrilateral. g/h are zero for an affine parallelogram. */
-    dx1 = points[1].x - points[2].x;
-    dx2 = points[3].x - points[2].x;
-    dx3 = points[0].x - points[1].x + points[2].x - points[3].x;
-    dy1 = points[1].y - points[2].y;
-    dy2 = points[3].y - points[2].y;
-    dy3 = points[0].y - points[1].y + points[2].y - points[3].y;
-    if (fabs(dx3) > 1.0e-12 || fabs(dy3) > 1.0e-12) {
-        double denominator = dx1 * dy2 - dx2 * dy1;
-        if (!isfinite(denominator) || fabs(denominator) <= 1.0e-12)
-            return LW_STATUS_INVALID_SHAPE;
-        g = (dx3 * dy2 - dx2 * dy3) / denominator;
-        h = (dx1 * dy3 - dx3 * dy1) / denominator;
-    }
-    a = points[1].x - points[0].x + g * points[1].x;
-    b = points[3].x - points[0].x + h * points[3].x;
-    c = points[0].x;
-    d = points[1].y - points[0].y + g * points[1].y;
-    e = points[3].y - points[0].y + h * points[3].y;
-    f = points[0].y;
+    if (!make_transform(points, &transform)) return LW_STATUS_INVALID_SHAPE;
     /* Sample backwards from destination to source. Backward mapping avoids
      * holes, while bilinear sampling gives smoother character edges. Bands
      * are row-disjoint output ranges with identical per-pixel math, so the
@@ -371,7 +415,6 @@ lw_status lw_crop_quad_bgr_u8_band(const uint8_t* source, uint64_t source_byte_c
         double v = (double)y / unrotated_height;
         for (x = 0u; x < unrotated_width; ++x) {
             double u = (double)x / unrotated_width;
-            double denominator = g * u + h * v + 1.0;
             double source_x;
             double source_y;
             /* Very tall regions are rotated into the horizontal orientation
@@ -380,11 +423,7 @@ lw_status lw_crop_quad_bgr_u8_band(const uint8_t* source, uint64_t source_byte_c
             uint32_t destination_y = rotate_vertical ? x : y;
             uint64_t destination = ((uint64_t)destination_y * output_width + destination_x) * 3u;
             uint32_t channel;
-            if (!isfinite(denominator) || fabs(denominator) <= 1.0e-12)
-                return LW_STATUS_INVALID_SHAPE;
-            source_x = (a * u + b * v + c) / denominator;
-            source_y = (d * u + e * v + f) / denominator;
-            if (!isfinite(source_x) || !isfinite(source_y))
+            if (!transform_point(&transform, u, v, &source_x, &source_y))
                 return LW_STATUS_INVALID_SHAPE;
             for (channel = 0u; channel < 3u; ++channel) {
                 crop[(size_t)(destination + channel)] =

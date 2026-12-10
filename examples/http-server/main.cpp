@@ -1,15 +1,4 @@
-#ifndef LW_HTTP_THREAD_POOL_COUNT
-#  if (defined(_WIN32) && !defined(_WIN64)) || \
-      (defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4)
-#    define LW_HTTP_THREAD_POOL_COUNT 2
-#  else
-#    define LW_HTTP_THREAD_POOL_COUNT 8
-#  endif
-#endif
-#define CPPHTTPLIB_THREAD_POOL_COUNT LW_HTTP_THREAD_POOL_COUNT
-
-#include "httplib.h"
-#include "lw_infer.h"
+#include "server_internal.h"
 
 #include <algorithm>
 #include <atomic>
@@ -39,9 +28,8 @@
 #  include <unistd.h>
 #endif
 
-namespace {
+namespace lw_http {
 
-const uint64_t kMaxImagePixels = UINT64_C(40000000);
 const size_t kMaxWebPageBytes = 4u * 1024u * 1024u;
 
 bool AllocationFits(uint64_t count, size_t element_size) {
@@ -54,46 +42,8 @@ uint32_t DefaultOcrWorkers() {
     return options.worker_count;
 }
 
-struct Config {
-    std::string host;
-    int port;
-    std::string models;
-    std::string web_root;
-    bool use_classifier;
-    uint32_t ocr_workers;
-    uint32_t rec_max_width;
-
-    Config() : host("127.0.0.1"), port(8787), use_classifier(true),
-               ocr_workers(DefaultOcrWorkers()), rec_max_width(960u) {}
-};
-
-struct BgrImage {
-    uint32_t width;
-    uint32_t height;
-    std::vector<uint8_t> pixels;
-
-    BgrImage() : width(0u), height(0u) {}
-};
-
-struct OcrOutput {
-    uint32_t detected_count;
-    std::vector<lw_ocr_line> lines;
-    std::string text;
-
-    OcrOutput() : detected_count(0u) {}
-};
-
-class ApiError : public std::runtime_error {
-public:
-    ApiError(int status, const std::string& code, const std::string& message)
-        : std::runtime_error(message), status_(status), code_(code) {}
-    int status() const { return status_; }
-    const std::string& code() const { return code_; }
-
-private:
-    int status_;
-    std::string code_;
-};
+Config::Config() : host("127.0.0.1"), port(8787), use_classifier(true),
+                   ocr_workers(DefaultOcrWorkers()), rec_max_width(960u) {}
 
 std::mutex g_log_mutex;
 std::atomic<uint64_t> g_request_sequence(0u);
@@ -312,7 +262,7 @@ uint32_t ParsePositiveU32(const std::string& value, const char* field) {
     return static_cast<uint32_t>(parsed);
 }
 
-BgrImage DecodeP6Ppm(const std::string& bytes) {
+BgrImage DecodeP6Ppm(const std::string& bytes, uint64_t max_pixels) {
     size_t offset = 0u;
     if (ReadPpmToken(bytes, &offset) != "P6") {
         throw ApiError(415, "unsupported_media_type",
@@ -325,8 +275,8 @@ BgrImage DecodeP6Ppm(const std::string& bytes) {
         throw ApiError(400, "bad_request", "P6 PPM max value must be 255");
     }
     const uint64_t pixels = static_cast<uint64_t>(image.width) * image.height;
-    if (pixels > kMaxImagePixels || pixels > SIZE_MAX / 3u) {
-        throw ApiError(413, "image_too_large", "decoded image exceeds 40,000,000 pixels");
+    if (pixels > max_pixels || pixels > SIZE_MAX / 3u) {
+        throw ApiError(413, "image_too_large", "decoded image exceeds the configured pixel limit");
     }
     const size_t byte_count = static_cast<size_t>(pixels * 3u);
     if (offset > bytes.size() || bytes.size() - offset != byte_count) {
@@ -524,78 +474,63 @@ BgrImage ReadRequestImage(const httplib::Request& request) {
         "or JSON/Base64 P6 PPM");
 }
 
-class OcrEngine {
-public:
-    OcrEngine(const Config& config) : handle_(NULL) {
-        lw_ocr_options options;
-        lw_error error;
-        lw_ocr_options_init(&options);
-        options.use_direction_classification = config.use_classifier ? 1u : 0u;
-        options.worker_count = config.ocr_workers;
-        options.recognizer.target_width = config.rec_max_width;
-        lw_error_init(&error);
-        const std::string detector = ModelPath(config.models, "det");
-        const std::string classifier = ModelPath(config.models, "cls");
-        const std::string recognizer = ModelPath(config.models, "rec");
-        const std::string dictionary = JoinPath(config.models, "ppocr_keys.txt");
-        const lw_status status = lw_ocr_create(
-            detector.c_str(), config.use_classifier ? classifier.c_str() : NULL,
-            recognizer.c_str(), dictionary.c_str(), &options, &handle_, &error);
-        if (status != LW_STATUS_OK || handle_ == NULL) {
-            throw std::runtime_error(std::string("OCR initialization failed: ") +
-                lw_status_string(status) + ": " + error.message);
-        }
-        lw_ocr_info_init(&info_);
-        if (lw_ocr_get_info(handle_, &info_) != LW_STATUS_OK ||
-            info_.max_line_capacity == 0u || info_.max_text_capacity == 0u ||
-            !AllocationFits(info_.max_line_capacity, sizeof(lw_ocr_line)) ||
-            !AllocationFits(info_.max_text_capacity, sizeof(char))) {
-            lw_ocr_free(handle_);
-            handle_ = NULL;
-            throw std::runtime_error("unable to query OCR output capacities");
-        }
-        lines_.resize(info_.max_line_capacity);
-        text_.resize(static_cast<size_t>(info_.max_text_capacity));
+OcrEngine::OcrEngine(const Config& config)
+    : OcrEngine(config, ModelPath(config.models, "det"), ModelPath(config.models, "cls"),
+                ModelPath(config.models, "rec"), JoinPath(config.models, "ppocr_keys.txt")) {}
+
+OcrEngine::OcrEngine(const Config& config, const std::string& detector,
+                     const std::string& classifier, const std::string& recognizer,
+                     const std::string& dictionary) {
+    lw_ocr_options options;
+    lw_error error;
+    lw_ocr_options_init(&options);
+    options.use_direction_classification = config.use_classifier ? 1u : 0u;
+    options.worker_count = config.ocr_workers;
+    options.recognizer.target_width = config.rec_max_width;
+    lw_error_init(&error);
+    lw_ocr* handle = nullptr;
+    const lw_status status = lw_ocr_create(
+        detector.c_str(), config.use_classifier ? classifier.c_str() : nullptr,
+        recognizer.c_str(), dictionary.c_str(), &options, &handle, &error);
+    handle_.reset(handle);
+    if (status != LW_STATUS_OK || handle == nullptr) {
+        throw std::runtime_error(std::string("OCR initialization failed: ") +
+            lw_status_string(status) + ": " + error.message);
     }
-
-    ~OcrEngine() { lw_ocr_free(handle_); }
-
-    OcrOutput Run(const BgrImage& image) {
-        std::lock_guard<std::mutex> guard(mutex_);
-        lw_ocr_result result;
-        lw_error error;
-        lw_ocr_result_init(&result);
-        lw_error_init(&error);
-        const lw_status status = lw_ocr_run_bgr_u8(
-            handle_, image.pixels.empty() ? NULL : &image.pixels[0],
-            static_cast<uint64_t>(image.pixels.size()), image.width, image.height,
-            image.width * 3u, &lines_[0], static_cast<uint32_t>(lines_.size()),
-            &text_[0], static_cast<uint64_t>(text_.size()), &result, &error);
-        if (status != LW_STATUS_OK) {
-            throw ApiError(422, "ocr_failed", std::string(lw_status_string(status)) +
-                ": " + error.message);
-        }
-        if (result.line_count > lines_.size() ||
-            result.required_text_capacity > text_.size()) {
-            throw std::runtime_error("native OCR returned invalid output capacities");
-        }
-        OcrOutput output;
-        output.detected_count = result.detected_count;
-        output.lines.assign(lines_.begin(), lines_.begin() + result.line_count);
-        output.text.assign(text_.begin(),
-            text_.begin() + static_cast<size_t>(result.required_text_capacity));
-        return output;
+    lw_ocr_info_init(&info_);
+    if (lw_ocr_get_info(handle, &info_) != LW_STATUS_OK ||
+        info_.max_line_capacity == 0u || info_.max_text_capacity == 0u ||
+        !AllocationFits(info_.max_line_capacity, sizeof(lw_ocr_line)) ||
+        !AllocationFits(info_.max_text_capacity, sizeof(char))) {
+        throw std::runtime_error("unable to query OCR output capacities");
     }
+    lines_.resize(info_.max_line_capacity);
+    text_.resize(static_cast<size_t>(info_.max_text_capacity));
+}
 
-private:
-    OcrEngine(const OcrEngine&);
-    OcrEngine& operator=(const OcrEngine&);
-    lw_ocr* handle_;
-    lw_ocr_info info_;
-    std::vector<lw_ocr_line> lines_;
-    std::vector<char> text_;
-    std::mutex mutex_;
-};
+OcrOutput OcrEngine::Run(const BgrImage& image, const lw_recognition_run_options* options) {
+    std::lock_guard<std::mutex> guard(mutex_);
+    lw_ocr_result result;
+    lw_error error;
+    lw_ocr_result_init(&result);
+    lw_error_init(&error);
+    const lw_status status = lw_ocr_run_bgr_u8_with_options(
+        handle_.get(), image.pixels.data(), image.pixels.size(), image.width, image.height,
+        image.stride(), lines_.data(), static_cast<uint32_t>(lines_.size()),
+        text_.data(), text_.size(), &result, options, &error);
+    if (status != LW_STATUS_OK) {
+        throw ApiError(422, "ocr_failed", std::string(lw_status_string(status)) +
+            ": " + error.message);
+    }
+    if (result.line_count > lines_.size() || result.required_text_capacity > text_.size()) {
+        throw std::runtime_error("native OCR returned invalid output capacities");
+    }
+    OcrOutput output;
+    output.detected_count = result.detected_count;
+    output.lines.assign(lines_.begin(), lines_.begin() + result.line_count);
+    output.text.assign(text_.data(), static_cast<size_t>(result.required_text_capacity));
+    return output;
+}
 
 std::string BuildOcrJson(const std::string& request_id, const BgrImage& image,
     const OcrOutput& output, double elapsed_ms) {
@@ -672,7 +607,7 @@ Config ParseArguments(const std::vector<std::string>& arguments) {
         if (argument == "--no-cls") {
             config.use_classifier = false;
         } else if (argument == "--host" || argument == "--port" ||
-                   argument == "--models" || argument == "--www" ||
+                   argument == "--models" || argument == "--model-root" || argument == "--www" ||
                    argument == "--ocr-workers" || argument == "--rec-max-width") {
             if (index + 1u >= arguments.size()) {
                 throw std::runtime_error("missing value after " + argument);
@@ -681,6 +616,7 @@ Config ParseArguments(const std::vector<std::string>& arguments) {
             if (argument == "--host") config.host = value;
             else if (argument == "--port") config.port = ParsePort(value);
             else if (argument == "--models") config.models = value;
+            else if (argument == "--model-root") config.model_root = value;
             else if (argument == "--www") config.web_root = value;
             else if (argument == "--ocr-workers") {
                 config.ocr_workers = ParsePositiveU32(value, "ocr-workers");
@@ -697,7 +633,7 @@ Config ParseArguments(const std::vector<std::string>& arguments) {
             }
         } else if (argument == "--help" || argument == "-h") {
             std::cout << "Usage: lw.PPOCR.C.HttpServer [--host ADDRESS] [--port PORT] "
-                         "[--models DIRECTORY] [--www DIRECTORY] [--ocr-workers COUNT] "
+                         "[--models DIRECTORY] [--model-root DIRECTORY] [--www DIRECTORY] [--ocr-workers COUNT] "
                          "[--rec-max-width WIDTH] [--no-cls]\n";
             std::exit(0);
         } else {
@@ -705,6 +641,7 @@ Config ParseArguments(const std::vector<std::string>& arguments) {
         }
     }
     if (config.host.empty()) throw std::runtime_error("host must not be empty");
+    if (config.model_root.empty()) config.model_root = ParentPath(config.models);
     return config;
 }
 
@@ -716,8 +653,8 @@ int Run(const std::vector<std::string>& arguments) {
     httplib::Server server;
     server.set_read_timeout(30, 0);
     server.set_write_timeout(30, 0);
-    server.set_payload_max_length(sizeof(void*) == 4u ?
-        10u * 1024u * 1024u : 50u * 1024u * 1024u);
+    server.set_payload_max_length(kMaxUploadBytes);
+    RegisterApiV1(server, config, engine);
 
     server.Get("/", [&index_html](const httplib::Request&, httplib::Response& response) {
         const std::string request_id = MakeRequestId();
@@ -762,8 +699,8 @@ int Run(const std::vector<std::string>& arguments) {
             Log("request_id=" + request_id + " status=500 detail=" + error.what());
         }
     });
-    server.set_error_handler([](const httplib::Request&, httplib::Response& response) {
-        if (response.has_header("X-API-Version")) return;
+    server.set_error_handler([](const httplib::Request& request, httplib::Response& response) {
+        if (response.has_header("X-API-Version") || HandleApiV1Error(request, response)) return;
         const std::string request_id = MakeRequestId();
         const int status = response.status == 413 ? 413 :
             (response.status == 405 ? 405 : 404);
@@ -802,6 +739,7 @@ int Run(const std::vector<std::string>& arguments) {
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
     try {
+        using namespace lw_http;
         std::vector<std::string> arguments;
         for (int index = 0; index < argc; ++index) {
             arguments.push_back(WideToUtf8(argv[index]));
@@ -815,6 +753,7 @@ int wmain(int argc, wchar_t** argv) {
 #else
 int main(int argc, char** argv) {
     try {
+        using namespace lw_http;
         std::vector<std::string> arguments;
         for (int index = 0; index < argc; ++index) arguments.push_back(argv[index]);
         return Run(arguments);

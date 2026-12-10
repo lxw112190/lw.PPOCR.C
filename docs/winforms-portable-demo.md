@@ -19,6 +19,10 @@ This portable Demo needs Windows 10/11 x64 and .NET Framework 4.8+, not a develo
 5. 支持复制全文、导出 TXT 和 JSON。此 WinForms 包只测试图片，不是 PDF 浏览器 Demo。
 6. `start-small.cmd` / `start-medium.cmd` 用于测试另外两种模型，也可在界面中选择
    `models/small` 或 `models/medium`。Small/Medium 仍是 Preview，耗时和内存更高。
+7. 填写「字符白名单」和「字符黑名单」后再次识别。可点击「填入数字白名单」，
+   再在黑名单填 `0`，体验只输出 1–9。两栏都清空后恢复普通识别。
+8. 打开图片后点击「版面分析与区域矫正」。左侧显示 V4 区域框，右侧列出类别、
+   置信度和阅读顺序。选择区域即可预览矫正结果，也可保存 PNG。
 
 Double-click the EXE after extraction. Tiny is default; use the Small/Medium launchers
 for the larger Preview models. Select/drop an image, recognize, then copy/export results.
@@ -29,7 +33,8 @@ All image processing is local CPU inference; images are not uploaded.
 - `lw.PPOCR.C.WinForms.exe` / `.exe.config`：.NET Framework 4.8 x64 窗口程序。
 - `lw_ppocr_c.dll`：同一次构建的原生 C Runtime，REC 最大宽度 960。
 - `models/`：Tiny 官方 ONNX、字典和样例；`small/`、`medium/` 包含对应配套模型和字典。
-  三种模型使用同一个 CLS；不要混用 Tiny 与 Small/Medium 字典。
+  三种模型共用 CLS。版面窗口自动使用 `models/extensions/PP-DocLayoutV4/inference.onnx`，
+  该模型只在分析版面时加载。
 - `source/`：当前 C# Demo 与 P/Invoke 源码，包含无需 NuGet 的 .NET 4.8 项目
   `LwPpocrDemo.csproj`，方便二次开发；运行不需要编译。
 - `MODEL-CATALOG.json`：官方模型来源、许可与 SHA-256。

@@ -46,6 +46,11 @@ follows PaddleX and the Apache-2.0 implementation in
 [SimdPaddleOCR v3.0.0](https://github.com/sdcb/SimdPaddleOCR/tree/v3.0.0).
 See `licenses/PaddleOCR-models-APACHE-2.0.txt` for the Apache License 2.0 text.
 
+The HTTP Demo uses
+[`stb_image` and `stb_image_write`](https://github.com/nothings/stb/tree/f0569113c93ad095470c54bf34a17b36646bbbb5)
+for image decoding and encoding under the MIT license. The license is in
+`examples/http-server/third_party/stb-LICENSE.txt`.
+
 ## Converter-only Python dependencies
 
 - ONNX — Apache-2.0

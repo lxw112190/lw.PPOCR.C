@@ -587,6 +587,49 @@ static lw_status decode_pass(const lw_rec_dictionary* dictionary, const float* p
     return LW_STATUS_OK;
 }
 
+void lw_rec_ctc_emit_alignment(const lw_rec_dictionary* dictionary, const uint32_t* indices,
+                               const float* scores, const float* probabilities, uint32_t steps,
+                               uint32_t classes, uint32_t resized_width, uint32_t tensor_width,
+                               lw_ctc_span_callback callback, void* context) {
+    static const char space = ' ';
+    lw_ctc_span span = {0};
+    uint32_t previous = 0u;
+    uint32_t step;
+    for (step = 0u; step <= steps; ++step) {
+        uint32_t best = 0u;
+        float score = 0.0f;
+        if (step < steps) {
+            if (indices != NULL) {
+                best = indices[step];
+                score = scores[step];
+            } else {
+                const float* row = probabilities + (size_t)step * classes;
+                uint32_t cls;
+                for (cls = 1u; cls < classes; ++cls)
+                    if (row[cls] > row[best]) best = cls;
+                score = row[best];
+            }
+        }
+        if (best == previous) continue;
+        if (previous != 0u) {
+            span.end_column = step;
+            callback(context, 0u, &span, steps, resized_width, tensor_width);
+        }
+        if (best != 0u) {
+            span.start_column = step;
+            span.score = score;
+            if (best == dictionary->entry_count + 1u) {
+                span.text_utf8 = &space;
+                span.text_bytes = 1u;
+            } else {
+                span.text_utf8 = (const char*)dictionary->bytes + dictionary->offsets[best - 1u];
+                span.text_bytes = dictionary->lengths[best - 1u];
+            }
+        }
+        previous = best;
+    }
+}
+
 static lw_status decode_greedy_pass(const lw_rec_dictionary* dictionary,
                                     const uint32_t* best_indices,
                                     const float* best_probabilities, uint32_t time_steps,

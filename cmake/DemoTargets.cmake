@@ -201,7 +201,9 @@ if(LW_BUILD_HTTP_DEMO)
         examples/http-server/www/index.html
         "${CMAKE_CURRENT_BINARY_DIR}/www/index.html"
         COPYONLY)
-    add_executable(lw-http-ocr examples/http-server/main.cpp)
+    add_executable(lw-http-ocr examples/http-server/main.cpp
+        examples/http-server/api_v1.cpp examples/http-server/image_codecs.cpp)
+    target_compile_definitions(lw-http-ocr PRIVATE LW_HTTP_VERSION="${PROJECT_VERSION}")
     set_target_properties(lw-http-ocr PROPERTIES
         OUTPUT_NAME "lw.PPOCR.C.HttpServer"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
@@ -212,10 +214,26 @@ if(LW_BUILD_HTTP_DEMO)
             "${CMAKE_CURRENT_BINARY_DIR}/bin")
     endforeach()
     target_include_directories(lw-http-ocr PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src/simd")
     target_include_directories(lw-http-ocr SYSTEM PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/examples/http-server/third_party")
     target_link_libraries(lw-http-ocr PRIVATE lw_ppocr_c)
+    # Basic image formats are built in. Discover installed WebP/TIFF libraries
+    # without fetching or adding dependencies to the C runtime.
+    find_path(LW_HTTP_WEBP_INCLUDE_DIR webp/decode.h)
+    find_library(LW_HTTP_WEBP_LIBRARY NAMES webp)
+    if(LW_HTTP_WEBP_INCLUDE_DIR AND LW_HTTP_WEBP_LIBRARY)
+        target_compile_definitions(lw-http-ocr PRIVATE LW_HTTP_HAS_WEBP=1)
+        target_include_directories(lw-http-ocr SYSTEM PRIVATE "${LW_HTTP_WEBP_INCLUDE_DIR}")
+        target_link_libraries(lw-http-ocr PRIVATE "${LW_HTTP_WEBP_LIBRARY}")
+    endif()
+    if(NOT WIN32)
+        find_package(TIFF QUIET)
+        if(TIFF_FOUND)
+            target_compile_definitions(lw-http-ocr PRIVATE LW_HTTP_HAS_TIFF=1)
+            target_link_libraries(lw-http-ocr PRIVATE TIFF::TIFF)
+        endif()
+    endif()
     target_compile_features(lw-http-ocr PRIVATE cxx_std_11)
     add_dependencies(lw-http-ocr convert_det_model convert_cls_model
         convert_rec_model)
@@ -223,7 +241,7 @@ if(LW_BUILD_HTTP_DEMO)
         target_compile_definitions(lw-http-ocr PRIVATE
             WINVER=0x0601 _WIN32_WINNT=0x0601
             WIN32_LEAN_AND_MEAN NOMINMAX)
-        target_link_libraries(lw-http-ocr PRIVATE ws2_32)
+        target_link_libraries(lw-http-ocr PRIVATE ws2_32 psapi windowscodecs ole32)
     elseif(UNIX AND NOT APPLE)
         target_link_libraries(lw-http-ocr PRIVATE pthread)
     endif()
@@ -291,6 +309,7 @@ if(LW_BUILD_CSHARP_DEMOS)
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/csharp-common/NativeOcr.cs"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/csharp-common/OcrModels.cs"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/csharp-winforms/MainForm.cs"
+            "${CMAKE_CURRENT_SOURCE_DIR}/examples/csharp-winforms/DocumentLayoutForm.cs"
             "${CMAKE_CURRENT_SOURCE_DIR}/examples/csharp-winforms/OcrResultExporter.cs"
         COMMENT "Building .NET Framework 3.5 WinForms OCR Demo"
         VERBATIM)

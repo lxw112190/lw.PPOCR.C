@@ -15,7 +15,10 @@ lw_document_layout_v4_run_f32
 lw_document_layout_v4_run_bgr_u8
 lw_document_layout_v4_regions
 lw_document_layout_v4_rectify_bgr_u8
+lw_document_layout_v4_plan_correction
+lw_document_layout_v4_analyze_bgr_u8
 lw_table_structure_create
+lw_table_structure_create_onnx
 lw_table_structure_free
 lw_table_structure_run_f32
 lw_table_structure_run_bgr_u8
@@ -58,6 +61,8 @@ lw_ocr_info_init
 lw_ocr_options_init
 lw_ocr_result_init
 lw_ocr_run_bgr_u8
+lw_ocr_run_bgr_u8_with_options
+lw_ctc_estimate_character_box
 lw_ocr_set_reading_order
 lw_recognition_result_init
 lw_recognizer_create
@@ -67,6 +72,7 @@ lw_recognizer_get_info
 lw_recognizer_info_init
 lw_recognizer_options_init
 lw_recognizer_recognize_bgr_u8
+lw_recognizer_recognize_bgr_u8_with_options
 lw_session_create
 lw_session_free
 lw_session_get_info

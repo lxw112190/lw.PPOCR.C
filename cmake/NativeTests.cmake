@@ -1206,5 +1206,15 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
                     --www "${CMAKE_CURRENT_BINARY_DIR}/www"
                     --sample "${LW_PPOCR_C_DET_DEMO_PPM}")
         set_tests_properties(http_demo_smoke PROPERTIES TIMEOUT 120)
+        add_test(
+            NAME http_api_v1_contract
+            COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_http_v1.py"
+                    --server "$<TARGET_FILE:lw-http-ocr>"
+                    --models "${CMAKE_CURRENT_BINARY_DIR}/models"
+                    --www "${CMAKE_CURRENT_BINARY_DIR}/www"
+                    --model-root "${CMAKE_CURRENT_SOURCE_DIR}/models"
+                    --sample "${CMAKE_CURRENT_SOURCE_DIR}/models/ppocrv6-tiny/sample.jpg")
+        set_tests_properties(http_api_v1_contract PROPERTIES TIMEOUT 180)
     endif()
 endif()

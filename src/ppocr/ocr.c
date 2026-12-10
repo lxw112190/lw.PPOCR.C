@@ -117,7 +117,24 @@ struct lw_ocr {
     uint32_t crop_band_count;
     volatile lw_status crop_band_status;
     lw_ocr_info info;
+    lw_ctc_span_callback alignment;
+    void* alignment_context;
+    int replace_filter;
+    const uint8_t* request_mask;
 };
+
+typedef struct lw_ocr_alignment_line {
+    lw_ocr* ocr;
+    uint32_t index;
+} lw_ocr_alignment_line;
+
+static void forward_alignment(void* context, uint32_t line_index, const lw_ctc_span* span,
+                              uint32_t time_steps, uint32_t resized_width, uint32_t tensor_width) {
+    lw_ocr_alignment_line* line = (lw_ocr_alignment_line*)context;
+    (void)line_index;
+    line->ocr->alignment(line->ocr->alignment_context, line->index, span, time_steps,
+                         resized_width, tensor_width);
+}
 
 /* Use a width-neutral allocation check so GCC does not reject valid 64-bit
  * builds when a bounded uint32_t count is compared directly with SIZE_MAX. */
@@ -624,16 +641,26 @@ static void process_worker_task(lw_ocr_worker_task* task) {
         }
 
         lw_recognition_result_init(&recognition);
-        task->status = task->profile_enabled == 0u
-                           ? lw_recognizer_recognize_bgr_u8(
-                                 ocr->recognizers[task->worker_index], crop_pixels,
-                                 crop_byte_count, crop_width, crop_height, crop_width * 3u,
-                                 line_text, ocr->text_capacity_per_line, &recognition, &task->error)
-                           : lw_recognizer_recognize_bgr_u8_profiled(
-                                 ocr->recognizers[task->worker_index], crop_pixels,
-                                 crop_byte_count, crop_width, crop_height, crop_width * 3u,
-                                 line_text, ocr->text_capacity_per_line, &recognition,
-                                 &task->recognizer_profile, &task->error);
+        if (ocr->alignment != NULL || ocr->replace_filter) {
+            lw_ocr_alignment_line alignment_line = {ocr, index};
+            task->status = lw_recognizer_recognize_with_mask(
+                ocr->recognizers[task->worker_index], crop_pixels, crop_byte_count,
+                crop_width, crop_height, crop_width * 3u, line_text,
+                ocr->text_capacity_per_line, &recognition, ocr->replace_filter,
+                ocr->request_mask, ocr->alignment == NULL ? NULL : forward_alignment,
+                &alignment_line, &task->error);
+        } else {
+            task->status = task->profile_enabled == 0u
+                               ? lw_recognizer_recognize_bgr_u8(
+                                     ocr->recognizers[task->worker_index], crop_pixels,
+                                     crop_byte_count, crop_width, crop_height, crop_width * 3u,
+                                     line_text, ocr->text_capacity_per_line, &recognition, &task->error)
+                               : lw_recognizer_recognize_bgr_u8_profiled(
+                                     ocr->recognizers[task->worker_index], crop_pixels,
+                                     crop_byte_count, crop_width, crop_height, crop_width * 3u,
+                                     line_text, ocr->text_capacity_per_line, &recognition,
+                                     &task->recognizer_profile, &task->error);
+        }
         if (task->status != LW_STATUS_OK)
             return;
         if (recognition.required_text_capacity == 0u ||
@@ -1295,6 +1322,34 @@ lw_status lw_ocr_run_bgr_u8(lw_ocr* ocr, const uint8_t* source, uint64_t source_
     return ocr_run_bgr_u8_impl(ocr, source, source_byte_count, source_width, source_height,
                                source_stride, lines, line_capacity, text_utf8, text_capacity,
                                result, NULL, error);
+}
+
+lw_status lw_ocr_run_bgr_u8_with_options(
+    lw_ocr* ocr, const uint8_t* source, uint64_t source_byte_count, uint32_t source_width,
+    uint32_t source_height, uint32_t source_stride, lw_ocr_line* lines,
+    uint32_t line_capacity, char* text_utf8, uint64_t text_capacity, lw_ocr_result* result,
+    const lw_recognition_run_options* options, lw_error* error) {
+    lw_status status;
+    uint8_t* mask = NULL;
+    if (ocr != NULL && options != NULL) {
+        status = lw_recognizer_prepare_run_filter(ocr->recognizers[0], options, &mask, error);
+        if (status != LW_STATUS_OK) return status;
+        ocr->alignment = options->alignment;
+        ocr->alignment_context = options->alignment_context;
+        ocr->replace_filter = options->replace_filter != 0u;
+        ocr->request_mask = mask;
+    }
+    status = lw_ocr_run_bgr_u8(ocr, source, source_byte_count, source_width, source_height,
+                              source_stride, lines, line_capacity, text_utf8, text_capacity,
+                              result, error);
+    if (ocr != NULL) {
+        ocr->alignment = NULL;
+        ocr->alignment_context = NULL;
+        ocr->replace_filter = 0;
+        ocr->request_mask = NULL;
+    }
+    free(mask);
+    return status;
 }
 
 lw_status lw_ocr_run_bgr_u8_profiled(lw_ocr* ocr, const uint8_t* source, uint64_t source_byte_count,

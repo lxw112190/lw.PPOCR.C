@@ -25,11 +25,11 @@ python -m pip install -r requirements-converter.txt
 .\examples\csharp-document-winforms\Start-Demo.ps1 -FetchSamples
 ```
 
-## v1.3.0 · Documents and multilingual OCR
+## v1.3.0 documents and multilingual OCR
 
-The native C runtime now handles complete documents as well as cropped text
-lines. This update adds **17 ONNX models** and a **Windows x64 WinForms document
-demo** for trying the new features offline.
+The current source tree includes **18 ONNX extension models** and a **Windows
+x64 WinForms document demo** for trying document processing and multilingual OCR
+offline.
 
 | Feature | Model | Output |
 |---|---|---|
@@ -45,9 +45,10 @@ demo** for trying the new features offline.
 
 | Entry point | Coverage |
 |---|---|
-| Native C API | All 17 extension models, including table classification and structure |
-| New WinForms document demo | Seven demo modes, built from source |
-| Existing portable WinForms, offline HTML, and SDK | Existing PP-OCRv6 OCR |
+| Native C API | All 18 extension models, including PP-DocLayoutV4 and both table models |
+| WinForms document demo | Eight modes, including V4 layout analysis with region rectification. Built from source. |
+| Portable WinForms | PP-OCRv6 with character filters, V4 layout and region rectification |
+| Offline HTML and browser SDK | PP-OCRv6 OCR |
 
 ### Output examples
 
@@ -80,7 +81,7 @@ according to the integration target:
 | Try a larger browser model | `*-ocr-demo-small.html` / `*-ocr-demo-medium.html` | Preview attachments; Small is opt-in; Medium is desktop-first |
 | Embed OCR in a Web page | `*-web-sdk.js` / `*-web-sdk-small.js` / `*-web-sdk-medium.js` | Same `LwPpocr` API, different embedded models |
 | Native C/C++ | `*-windows-x64-msvc.zip` / `*-linux-x86_64.tar.gz` | Tiny is bundled by default |
-| Run the basic OCR WinForms demo | `*-winforms-windows-x64-net48.zip` | Windows 10/11 x64, .NET Framework 4.8; includes all three models |
+| Try OCR, character filters, and page layout in WinForms | `*-winforms-windows-x64-net48.zip` | Windows 10/11 x64, .NET Framework 4.8, bundled PP-OCRv6 and PP-DocLayoutV4 |
 | Android ARM64 | `*-android-arm64.aar` / `*-android-arm64-demo.apk` | Preview attachment; `arm64-v8a`, `minSdk 21`, Tiny |
 | Desktop Java/JNI | `*-java-jni-windows-x64.zip` / `*-java-jni-linux-x64.tar.gz` / `*-java-jni-macos-arm64.tar.gz` | Preview attachment; Java 8+ console integration |
 | Node.js | `*-node-wasm.zip` | Raw Node 18+ WASM package, Tiny |
@@ -267,6 +268,13 @@ goldens are Preview release gates; the C ABI v1 and WASM Host ABI v1 are frozen
 while the LWM format remains an internal Preview format.
 See the [model support and selection matrix](docs/supported-models.md) and the
 project-owned [full-OCR corpus](docs/full-ocr-golden-corpus.md).
+
+## Native HTTP Demo
+
+The native server exposes full OCR, cropped-line recognition, character boxes
+and filtering, plus document layout, table HTML, seal recognition, unwarping
+and Markdown output through `/api/v1`. The browser UI uses the same routes.
+See the [HTTP API and model setup](docs/http-api.md).
 
 ## Standalone browser OCR
 

@@ -17,7 +17,7 @@
 
 完整 OCR、表格、展平和印章识别支持填入字符白名单和黑名单。两栏留空时使用常规识别。只读金额时可将白名单设为 `0123456789.`。
 
-需要 .NET 10 SDK、CMake、Visual Studio x64 C/C++ 构建工具。首次准备表格模型还需要 Python 转换依赖。若刚克隆源码，请先取回 DocLayoutV3 和 V4 的 Git LFS 模型。
+需要 .NET 10 SDK、CMake、Visual Studio x64 C/C++ 构建工具。源码构建需要 Python 转换依赖，启动后的表格模式直接加载官方 SLANet_plus ONNX。若刚克隆源码，请先取回 DocLayoutV3 和 V4 的 Git LFS 模型。
 
 在仓库根目录执行：
 

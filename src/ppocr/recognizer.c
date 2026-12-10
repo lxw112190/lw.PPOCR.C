@@ -70,6 +70,11 @@ struct lw_recognizer {
 #endif
     lw_rec_dictionary* dictionary;
     uint8_t* character_mask;
+    /* A lazily created canonical workspace shares the loaded model and
+     * dictionary, but can consume arbitrary masks without rebuilding the
+     * default compiled session or modifying its permanent filter. */
+    lw_recognizer* request_recognizer;
+    uint8_t canonical_only;
     float* input;
     float* probabilities;
     uint32_t* best_indices;
@@ -510,7 +515,7 @@ static lw_status configure_session(lw_recognizer* recognizer, uint32_t target_wi
      * graph-output contract; official REC models use two values per step. */
     use_ctc_greedy = lw_session_supports_ctc_greedy_f32(session, time_steps, class_count);
 #if defined(LW_EXPERIMENTAL_CTC_TILED)
-    if (use_ctc_greedy && recognizer->character_mask == NULL) {
+    if (use_ctc_greedy && recognizer->character_mask == NULL && !recognizer->canonical_only) {
         /* Recreate the session with the internal physical CTC plan selected at
          * construction time.  The public session ABI remains generic; only
          * the recognizer's private greedy path may elide terminal Softmax. */
@@ -1357,6 +1362,7 @@ void lw_recognizer_free(lw_recognizer* recognizer) {
     if (recognizer == NULL) {
         return;
     }
+    lw_recognizer_free(recognizer->request_recognizer);
     free(recognizer->best_probabilities);
     free(recognizer->best_indices);
     free(recognizer->probabilities);
@@ -1452,6 +1458,8 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
                                                   char* text_utf8, uint64_t text_capacity,
                                                   lw_recognition_result* result,
                                                   lw_pipeline_component_profile* profile,
+                                                  const uint8_t* mask,
+                                                  lw_ctc_span_callback callback, void* context,
                                                   lw_error* error) {
     uint64_t source_pixels;
     uint32_t resized_width = 0u;
@@ -1565,7 +1573,7 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
         return status;
     }
 #if defined(LW_EXPERIMENTAL_AVX2_FAST_PATH)
-    if (!backend_active) {
+    if (!backend_active && !recognizer->canonical_only) {
         hybrid_active = recognizer_try_medium_fast_plan(recognizer);
     }
 #endif
@@ -1634,7 +1642,7 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
             status = lw_execute_session_f32_ctc_greedy_filtered(
                 recognizer->session, recognizer->input, recognizer->input_element_count,
                 recognizer->best_indices, recognizer->best_probabilities,
-                execution_time_steps, recognizer->info.class_count, recognizer->character_mask,
+                execution_time_steps, recognizer->info.class_count, mask,
                 profile == NULL ? NULL : &profile->execution, error);
             if (status == LW_STATUS_OK) {
                 execution_best_indices = recognizer->best_indices;
@@ -1668,10 +1676,10 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
         if (*count != UINT64_MAX) ++*count;
     }
     started = lw_pipeline_profile_now(profile);
-    if (recognizer->character_mask != NULL && execution_best_indices == NULL) {
+    if (mask != NULL && execution_best_indices == NULL) {
         status = lw_rec_filter_probabilities(recognizer->probabilities, execution_time_steps,
                                              recognizer->info.class_count,
-                                             recognizer->character_mask);
+                                             mask);
         if (status != LW_STATUS_OK) {
             lw_set_error(error, status, "invalid CTC probabilities for character filtering");
             return status;
@@ -1708,6 +1716,12 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
         status = lw_rec_dictionary_order_text(recognizer->dictionary, text_utf8,
                                               (size_t)(required_capacity - 1u), error);
     }
+    if (status == LW_STATUS_OK && callback != NULL) {
+        lw_rec_ctc_emit_alignment(recognizer->dictionary, execution_best_indices,
+                                  execution_best_probabilities, recognizer->probabilities,
+                                  execution_time_steps, recognizer->info.class_count, resized_width,
+                                  target_width, callback, context);
+    }
     output.emitted_count = emitted_count;
     output.score = score;
     output.resized_width = resized_width;
@@ -1726,7 +1740,72 @@ lw_status lw_recognizer_recognize_bgr_u8(lw_recognizer* recognizer, const uint8_
                                          lw_recognition_result* result, lw_error* error) {
     return recognizer_recognize_bgr_u8_impl(recognizer, source, source_byte_count, source_width,
                                             source_height, source_stride, text_utf8, text_capacity,
-                                            result, NULL, error);
+                                            result, NULL,
+                                            recognizer == NULL ? NULL : recognizer->character_mask,
+                                            NULL, NULL, error);
+}
+
+lw_status lw_recognizer_prepare_run_filter(const lw_recognizer* recognizer,
+                                           const lw_recognition_run_options* options,
+                                           uint8_t** mask, lw_error* error) {
+    *mask = NULL;
+    if (recognizer == NULL || (options != NULL && (options->struct_size < sizeof(*options) ||
+                                                   options->replace_filter > 1u))) {
+        lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid recognition run options");
+        return LW_STATUS_INVALID_ARGUMENT;
+    }
+    if (options == NULL || options->replace_filter == 0u) return LW_STATUS_OK;
+    return lw_rec_dictionary_filter(recognizer->dictionary, options->allowed_utf8,
+                                    options->blocked_utf8, mask, error);
+}
+
+lw_status lw_recognizer_recognize_with_mask(
+    lw_recognizer* recognizer, const uint8_t* source, uint64_t source_byte_count,
+    uint32_t source_width, uint32_t source_height, uint32_t source_stride,
+    char* text_utf8, uint64_t text_capacity, lw_recognition_result* result, int replace_filter,
+    const uint8_t* mask, lw_ctc_span_callback callback, void* context, lw_error* error) {
+    lw_recognizer* execution = recognizer;
+    if (replace_filter && (mask != NULL || recognizer->character_mask != NULL)) {
+        execution = recognizer->request_recognizer;
+        if (execution == NULL) {
+            execution = (lw_recognizer*)calloc(1u, sizeof(*execution));
+            if (execution == NULL) {
+                lw_set_error(error, LW_STATUS_OUT_OF_MEMORY, "unable to allocate request recognizer");
+                return LW_STATUS_OUT_OF_MEMORY;
+            }
+            execution->canonical_only = 1u;
+            execution->model = recognizer->model;
+            execution->dictionary = recognizer->dictionary;
+            execution->info = recognizer->info;
+            execution->max_image_pixels = recognizer->max_image_pixels;
+            execution->session_options = recognizer->session_options;
+            execution->adaptive_width_enabled = recognizer->adaptive_width_enabled;
+            lw_model_retain(execution->model);
+            lw_rec_dictionary_retain(execution->dictionary);
+            recognizer->request_recognizer = execution;
+        }
+        lw_recognizer_set_intra_op_thread_count(execution, recognizer->intra_workers);
+    }
+    return recognizer_recognize_bgr_u8_impl(execution, source, source_byte_count, source_width,
+        source_height, source_stride, text_utf8, text_capacity, result, NULL,
+        replace_filter ? mask : recognizer->character_mask, callback, context, error);
+}
+
+lw_status lw_recognizer_recognize_bgr_u8_with_options(
+    lw_recognizer* recognizer, const uint8_t* source, uint64_t source_byte_count,
+    uint32_t source_width, uint32_t source_height, uint32_t source_stride,
+    char* text_utf8, uint64_t text_capacity, lw_recognition_result* result,
+    const lw_recognition_run_options* options, lw_error* error) {
+    uint8_t* mask;
+    lw_status status = lw_recognizer_prepare_run_filter(recognizer, options, &mask, error);
+    if (status != LW_STATUS_OK) return status;
+    status = lw_recognizer_recognize_with_mask(recognizer, source, source_byte_count, source_width,
+        source_height, source_stride, text_utf8, text_capacity, result,
+        options != NULL && options->replace_filter != 0u, mask,
+        options == NULL ? NULL : options->alignment,
+        options == NULL ? NULL : options->alignment_context, error);
+    free(mask);
+    return status;
 }
 
 lw_status lw_recognizer_recognize_bgr_u8_profiled(lw_recognizer* recognizer, const uint8_t* source,
@@ -1744,5 +1823,7 @@ lw_status lw_recognizer_recognize_bgr_u8_profiled(lw_recognizer* recognizer, con
     }
     return recognizer_recognize_bgr_u8_impl(recognizer, source, source_byte_count, source_width,
                                             source_height, source_stride, text_utf8, text_capacity,
-                                            result, profile, error);
+                                            result, profile,
+                                            recognizer == NULL ? NULL : recognizer->character_mask,
+                                            NULL, NULL, error);
 }

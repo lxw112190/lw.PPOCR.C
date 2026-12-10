@@ -8,7 +8,9 @@
     *{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#172033;font-family:"Microsoft YaHei",Arial,sans-serif}
     header{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:18px 24px;background:#fff;border-bottom:1px solid #dbe3ee}
     h1{font-size:21px;margin:0}.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-    input{max-width:340px;padding:8px;border:1px solid #b9c6d8;border-radius:7px;background:#fff}
+    input,select{max-width:340px;padding:8px;border:1px solid #b9c6d8;border-radius:7px;background:#fff}
+    #options{display:flex;flex-wrap:wrap;gap:12px;margin:12px auto 0;max-width:1320px;padding:0 20px}
+    #options label:not([hidden]){display:flex;gap:6px;align-items:center}
     button{height:38px;padding:0 18px;border:0;border-radius:7px;background:#087f5b;color:#fff;font-weight:700;cursor:pointer}
     button.secondary{background:#fff;color:#475467;border:1px solid #cbd5e1}
     button.secondary:hover:not(:disabled){background:#f8fafc}
@@ -25,27 +27,229 @@
 </head>
 <body>
   <header><h1>lw.PPOCR.C · HTTP OCR Demo</h1><div class="toolbar"><input id="file" type="file" accept="image/*"><button id="run" disabled>开始识别</button><button id="clear" class="secondary" type="button" disabled>清空</button></div></header>
+  <div id="options">
+    <label>功能 <select id="mode">
+      <option value="ocr">完整 OCR</option><option value="document">文档解析</option>
+      <option value="layout">版面分析</option><option value="table">表格转 HTML</option>
+      <option value="seal">印章识别</option><option value="unwarp">文档展平</option>
+      <option value="orientation">整页方向</option><option value="detect">文本检测</option>
+      <option value="classify">文本行方向</option><option value="recognize">单行识别</option>
+      <option value="system">系统状态</option><option value="models">模型状态</option>
+      <option value="load">加载模型</option>
+    </select></label>
+    <label data-routes="ocr document table seal detect recognize">模型 <select id="model">
+      <option value="">服务端默认</option><option value="tiny">Tiny</option>
+      <option value="small">Small</option><option value="medium">Medium</option>
+    </select></label>
+    <label data-routes="ocr document recognize">识别语言 <select id="language">
+      <option value="">服务端默认</option><option value="zh">中文</option>
+      <option value="en">English</option><option value="latin">Latin</option>
+      <option value="korean">한국어</option><option value="eslav">东斯拉夫语</option>
+      <option value="cyrillic">西里尔语</option><option value="arabic">العربية</option>
+      <option value="th">ไทย</option><option value="el">Ελληνικά</option>
+      <option value="devanagari">देवनागरी</option><option value="ta">தமிழ்</option><option value="te">తెలుగు</option>
+    </select></label>
+    <label data-routes="ocr document"><input id="orientation" type="checkbox"> 扶正页面</label>
+    <label data-routes="ocr document"><input id="unwarp" type="checkbox"> 展平页面</label>
+    <label data-routes="document"><input id="tables" type="checkbox" checked> 识别表格</label>
+    <label data-routes="document"><input id="seals" type="checkbox" checked> 识别印章</label>
+    <label data-routes="ocr recognize"><input id="characters" type="checkbox"> 字符框</label>
+    <label data-routes="ocr recognize">字符预设 <select id="preset">
+      <option value="">无</option><option value="digits">数字</option><option value="ascii">ASCII</option>
+    </select></label>
+    <label data-routes="ocr recognize">白名单 <input id="allowed" type="text" autocomplete="off"></label>
+    <label data-routes="ocr recognize">黑名单 <input id="blocked" type="text" autocomplete="off"></label>
+    <label data-routes="load">模型 ID <input id="load-model" value="tiny" list="model-ids"><datalist id="model-ids"></datalist></label>
+    <label>API Key <input id="api-key" type="password" autocomplete="off"></label>
+  </div>
   <main>
     <section class="panel"><div class="canvas-wrap"><img id="preview" alt="图片预览"><canvas id="overlay"></canvas></div></section>
-    <aside class="panel"><div class="meta"><div class="label">状态</div><div id="status">请选择图片</div><div class="label">耗时</div><div id="elapsed">-</div><div class="label">结果数</div><div id="count">-</div><div class="label">请求ID</div><div id="request">-</div></div><ol id="texts"></ol><pre id="json"></pre></aside>
+    <aside class="panel"><div class="meta"><div class="label">状态</div><div id="status" role="status">请选择图片</div><div class="label">耗时</div><div id="elapsed">-</div><div class="label">结果数</div><div id="count">-</div><div class="label">请求ID</div><div id="request">-</div></div><ol id="texts"></ol><a id="download" hidden>下载结果</a><pre id="json"></pre></aside>
   </main>
   <footer>原生 C++ / cpp-httplib 跨平台示例 · <a href="https://github.com/lxw112190/lw.PPOCR.C" target="_blank" rel="noopener">github.com/lxw112190/lw.PPOCR.C</a></footer>
   <script>
-    const file=document.getElementById('file'),run=document.getElementById('run'),clearBtn=document.getElementById('clear'),preview=document.getElementById('preview'),canvas=document.getElementById('overlay');
-    const statusEl=document.getElementById('status'),elapsed=document.getElementById('elapsed'),count=document.getElementById('count'),requestEl=document.getElementById('request'),texts=document.getElementById('texts'),json=document.getElementById('json');
-    let selected=null,last=[],previewUrl='',busy=false;
-    function releasePreviewUrl(){if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=''}}
-    function clearRecognitionOutput(){last=[];clearOverlay();texts.innerHTML='';json.textContent='';elapsed.textContent=count.textContent=requestEl.textContent='-'}
-    function updateControls(){file.disabled=busy;run.disabled=busy||!selected;clearBtn.disabled=busy||!selected}
-    function resetDemo(){selected=null;file.value='';releasePreviewUrl();preview.removeAttribute('src');clearRecognitionOutput();statusEl.textContent='请选择图片';canvas.width=0;canvas.height=0;canvas.style.width='0px';canvas.style.height='0px';updateControls()}
-    file.addEventListener('change',()=>{clearRecognitionOutput();releasePreviewUrl();selected=file.files[0]||null;if(!selected){preview.removeAttribute('src');statusEl.textContent='请选择图片';updateControls();return}previewUrl=URL.createObjectURL(selected);preview.src=previewUrl;statusEl.textContent='图片已加载';updateControls()});
-    clearBtn.addEventListener('click',resetDemo);
-    preview.addEventListener('load',()=>{resizeOverlay();draw(last)});window.addEventListener('resize',()=>{resizeOverlay();draw(last)});
-    run.addEventListener('click',async()=>{if(!selected||!preview.naturalWidth||busy)return;busy=true;updateControls();statusEl.textContent='正在转换并识别...';clearOverlay();try{const started=performance.now();const ppm=imageToPpm();const response=await fetch('/api/ocr',{method:'POST',headers:{'Content-Type':'image/x-portable-pixmap'},body:ppm});const data=await response.json();if(!response.ok||!data.ok)throw new Error(data.error||`HTTP ${response.status}`);last=data.result||[];draw(last);statusEl.textContent='识别成功';elapsed.textContent=`${Number(data.timing_ms&&data.timing_ms.server_total||performance.now()-started).toFixed(1)} ms`;count.textContent=last.length;requestEl.textContent=data.request_id||'-';texts.innerHTML='';last.forEach(item=>{const li=document.createElement('li');li.textContent=`${item.text}  [${Number(item.score).toFixed(3)}]`;texts.appendChild(li)});json.textContent=JSON.stringify(data,null,2)}catch(error){statusEl.textContent=error.message}finally{busy=false;updateControls()}});
-    function imageToPpm(){const width=preview.naturalWidth,height=preview.naturalHeight,pixels=width*height;if(pixels>40000000)throw new Error('图片超过 4000 万像素');const source=document.createElement('canvas');source.width=width;source.height=height;const context=source.getContext('2d',{willReadFrequently:true});context.drawImage(preview,0,0);const rgba=context.getImageData(0,0,width,height).data;const header=`P6\n${width} ${height}\n255\n`,result=new Uint8Array(header.length+pixels*3);for(let i=0;i<header.length;i++)result[i]=header.charCodeAt(i);for(let sourceIndex=0,targetIndex=header.length;sourceIndex<rgba.length;sourceIndex+=4){result[targetIndex++]=rgba[sourceIndex];result[targetIndex++]=rgba[sourceIndex+1];result[targetIndex++]=rgba[sourceIndex+2]}return result}
-    function resizeOverlay(){canvas.width=preview.clientWidth;canvas.height=preview.clientHeight;canvas.style.width=`${preview.clientWidth}px`;canvas.style.height=`${preview.clientHeight}px`}
-    function clearOverlay(){resizeOverlay();canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height)}
-    function draw(results){clearOverlay();if(!preview.naturalWidth||!preview.naturalHeight)return;const sx=canvas.width/preview.naturalWidth,sy=canvas.height/preview.naturalHeight,ctx=canvas.getContext('2d');ctx.lineWidth=2;ctx.strokeStyle='#e03131';ctx.fillStyle='#e03131';ctx.font='bold 13px Microsoft YaHei,Arial';results.forEach((r,i)=>{const p=[[r.x1*sx,r.y1*sy],[r.x2*sx,r.y2*sy],[r.x3*sx,r.y3*sy],[r.x4*sx,r.y4*sy]];ctx.beginPath();ctx.moveTo(p[0][0],p[0][1]);p.slice(1).forEach(v=>ctx.lineTo(v[0],v[1]));ctx.closePath();ctx.stroke();ctx.fillText(String(i+1),Math.max(1,Math.min(...p.map(v=>v[0]))),Math.max(13,Math.min(...p.map(v=>v[1]))-3))})}
+    const el = id => document.getElementById(id);
+    const file = el('file'), run = el('run'), clear = el('clear'), mode = el('mode');
+    const preview = el('preview'), canvas = el('overlay'), status = el('status'), download = el('download');
+    const optionFields = document.querySelectorAll('#options [data-routes]');
+    let selected = null, polygons = [], previewUrl = '', downloadUrl = '', busy = false, rect = null;
+
+    function imageRequired() {
+      return !['system', 'models', 'load'].includes(mode.value);
+    }
+
+    function controls() {
+      optionFields.forEach(label => { label.hidden = !label.dataset.routes.split(' ').includes(mode.value); });
+      document.querySelectorAll('#options input, #options select').forEach(input => { input.disabled = busy; });
+      el('allowed').disabled = busy || Boolean(el('preset').value);
+      file.disabled = busy || !imageRequired();
+      run.disabled = busy || (imageRequired() && !selected);
+      clear.disabled = busy || (!selected && !el('json').textContent);
+      run.textContent = imageRequired() ? '运行' : '查询 / 加载';
+    }
+
+    function previewBlob(blob) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = blob ? URL.createObjectURL(blob) : '';
+      if (previewUrl) preview.src = previewUrl;
+      else preview.removeAttribute('src');
+    }
+
+    function clearOutput() {
+      polygons = [];
+      rect = null;
+      el('texts').replaceChildren();
+      el('json').textContent = '';
+      el('elapsed').textContent = el('count').textContent = el('request').textContent = '-';
+      if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+      downloadUrl = '';
+      download.hidden = true;
+      draw();
+    }
+
+    function reset() {
+      selected = null;
+      file.value = '';
+      previewBlob(null);
+      clearOutput();
+      status.textContent = '请选择图片';
+      controls();
+    }
+
+    function setDownload(blob, filename) {
+      downloadUrl = URL.createObjectURL(blob);
+      download.href = downloadUrl;
+      download.download = filename;
+      download.hidden = false;
+    }
+
+    function draw() {
+      canvas.width = preview.clientWidth;
+      canvas.height = preview.clientHeight;
+      const ctx = canvas.getContext('2d');
+      if (!rect || !preview.naturalWidth) return;
+      const sx = canvas.width / rect.width, sy = canvas.height / rect.height;
+      ctx.lineWidth = 2;
+      for (const {polygon, characters} of polygons) {
+        for (const [points, color] of [[polygon, '#e03131'],
+          ...(characters || []).map(character => [character.polygon, '#1971c2'])]) {
+          if (!points || !points.length) continue;
+          ctx.strokeStyle = color;
+          ctx.beginPath();
+          points.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy));
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
+    }
+
+    function requestOptions(route) {
+      const fields = new URLSearchParams();
+      const selectedValue = (id, key = id) => {
+        if (el(id).value) fields.set(key, el(id).value);
+      };
+      if (['ocr', 'document', 'table', 'seal', 'detect', 'recognize'].includes(route)) selectedValue('model');
+      if (['ocr', 'document', 'recognize'].includes(route)) selectedValue('language');
+      if (route === 'ocr' || route === 'document') {
+        fields.set('orientation', el('orientation').checked);
+        if (el('unwarp').checked) {
+          fields.set('unwarp', 'true');
+          fields.set('returnImage', 'true');
+        }
+      }
+      if (route === 'document') {
+        fields.set('tables', el('tables').checked);
+        fields.set('seals', el('seals').checked);
+      }
+      if (route === 'ocr' || route === 'recognize') {
+        fields.set('characters', el('characters').checked);
+        if (el('preset').value) selectedValue('preset', 'characterPreset');
+        else selectedValue('allowed', 'allowedCharacters');
+        selectedValue('blocked', 'blockedCharacters');
+      }
+      if (route === 'unwarp') fields.set('format', 'json');
+      return fields;
+    }
+
+    function applyResult(route, data, response) {
+      polygons = data.lines || data.boxes || data.regions || data.cells || [];
+      if (route === 'recognize') polygons = [{text: data.text, score: data.score, characters: data.characters}];
+      rect = data.page;
+      const image = data.image || (data.page && data.page.image);
+      if (image) {
+        const bytes = Uint8Array.from(atob(image.data), ch => ch.charCodeAt(0));
+        const blob = new Blob([bytes], {type: image.contentType});
+        previewBlob(blob);
+        setDownload(blob, 'unwarped.jpg');
+      } else if (data.html) {
+        setDownload(new Blob([data.html], {type: 'text/html;charset=utf-8'}), 'table.html');
+      } else if (data.markdown) {
+        setDownload(new Blob([data.markdown], {type: 'text/markdown;charset=utf-8'}), 'document.md');
+      }
+      if (data.models) {
+        el('model-ids').replaceChildren(...data.models.map(other => new Option(other.name, other.id)));
+      }
+      const list = data.models || polygons;
+      el('texts').replaceChildren(...list.filter(item => item.text || item.label || item.name).map(item => {
+        const li = document.createElement('li');
+        const score = Number.isFinite(item.score) ? ' [' + item.score.toFixed(3) + ']' : '';
+        li.textContent = (item.text || item.label || item.name) + score + (item.status ? ' · ' + item.status : '');
+        return li;
+      }));
+      el('count').textContent = list.length;
+      el('elapsed').textContent = data.timings ? data.timings.totalMs.toFixed(1) + ' ms' : '-';
+      el('request').textContent = response.headers.get('X-Request-Id') || '-';
+      const resultForDisplay = JSON.stringify(data, (key, value) =>
+        key === 'data' && typeof value === 'string' && value.length > 2048 ? '(图像数据已显示在预览中)' : value, 2);
+      el('json').textContent = resultForDisplay;
+      status.textContent = '处理成功';
+      draw();
+    }
+
+    file.addEventListener('change', () => {
+      selected = file.files[0] || null;
+      clearOutput();
+      previewBlob(selected);
+      status.textContent = selected ? '图片已选择' : '请选择图片';
+      controls();
+    });
+    clear.addEventListener('click', reset);
+    mode.addEventListener('change', () => { clearOutput(); previewBlob(selected); controls(); });
+    el('preset').addEventListener('change', controls);
+    preview.addEventListener('load', draw);
+    window.addEventListener('resize', draw);
+    run.addEventListener('click', async () => {
+      if (busy || (imageRequired() && !selected)) return;
+      busy = true;
+      clearOutput();
+      if (imageRequired()) previewBlob(selected);
+      controls();
+      status.textContent = '正在处理…';
+      try {
+        const route = mode.value;
+        const path = route === 'load' ? 'models/' + encodeURIComponent(el('load-model').value) + '/load' : route;
+        const headers = {};
+        if (el('api-key').value) headers['X-API-Key'] = el('api-key').value;
+        let body;
+        if (imageRequired()) {
+          body = new FormData();
+          body.set('file', selected, selected.name);
+          for (const [key, value] of requestOptions(route)) body.set(key, value);
+        }
+        const response = await fetch('/api/v1/' + path, {
+          method: imageRequired() || route === 'load' ? 'POST' : 'GET', headers, body
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'HTTP ' + response.status);
+        applyResult(route, data, response);
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        busy = false;
+        controls();
+      }
+    });
+    controls();
   </script>
 </body>
 </html>

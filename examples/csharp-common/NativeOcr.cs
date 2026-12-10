@@ -134,6 +134,17 @@ namespace LwPpocrCSharp
         public ulong RequiredTextCapacity;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct LwRecognitionRunOptions
+    {
+        public uint StructSize;
+        public uint ReplaceFilter;
+        public IntPtr AllowedUtf8;
+        public IntPtr BlockedUtf8;
+        public IntPtr Alignment;
+        public IntPtr AlignmentContext;
+    }
+
     public sealed class NativeOcr : IDisposable
     {
         private const string DllName = "lw_ppocr_c.dll";
@@ -189,6 +200,12 @@ namespace LwPpocrCSharp
             ulong textCapacity,
             ref LwOcrResult result,
             ref LwError error);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        private static extern int lw_ocr_run_bgr_u8_with_options(
+            IntPtr ocr, IntPtr source, ulong sourceBytes, uint width, uint height, uint stride,
+            IntPtr lines, uint lineCapacity, IntPtr text, ulong textCapacity,
+            ref LwOcrResult result, ref LwRecognitionRunOptions options, ref LwError error);
 
         public NativeOcr(
             string detectorPath,
@@ -304,10 +321,21 @@ namespace LwPpocrCSharp
             return RecognizeEncoded(File.ReadAllBytes(path));
         }
 
+        public OcrResponse RecognizeFile(string path, string allowed, string blocked)
+        {
+            if (String.IsNullOrEmpty(path)) throw new ArgumentNullException("path");
+            return RecognizeDecoded(DecodeToBgr(File.ReadAllBytes(path), maxImagePixels), allowed, blocked);
+        }
+
         // The WinForms benchmark decodes an image once and repeatedly calls the
         // native pipeline. Keeping this helper internal avoids exposing the
         // mutable pixel container as part of the public C# example API.
         internal OcrResponse RecognizeDecoded(DecodedBgrImage image)
+        {
+            return RecognizeDecoded(image, null, null);
+        }
+
+        internal OcrResponse RecognizeDecoded(DecodedBgrImage image, string allowed, string blocked)
         {
             if (image == null || image.Pixels == null || image.Width <= 0 || image.Height <= 0 ||
                 image.Stride < checked(image.Width * 3) ||
@@ -322,6 +350,7 @@ namespace LwPpocrCSharp
                 GCHandle imagePin = new GCHandle();
                 GCHandle linesPin = new GCHandle();
                 GCHandle textPin = new GCHandle();
+                LwRecognitionRunOptions runOptions = new LwRecognitionRunOptions();
                 try
                 {
                     imagePin = GCHandle.Alloc(image.Pixels, GCHandleType.Pinned);
@@ -330,12 +359,29 @@ namespace LwPpocrCSharp
                     LwOcrResult nativeResult = new LwOcrResult();
                     lw_ocr_result_init(ref nativeResult);
                     LwError error = CreateError();
-                    int status = lw_ocr_run_bgr_u8(
+                    int status;
+                    if (String.IsNullOrEmpty(allowed) && String.IsNullOrEmpty(blocked))
+                    {
+                        status = lw_ocr_run_bgr_u8(
                         handle, imagePin.AddrOfPinnedObject(), (ulong)image.Pixels.LongLength,
                         (uint)image.Width, (uint)image.Height, (uint)image.Stride,
                         linesPin.AddrOfPinnedObject(), info.MaxLineCapacity,
                         textPin.AddrOfPinnedObject(), info.MaxTextCapacity,
                         ref nativeResult, ref error);
+                    }
+                    else
+                    {
+                        runOptions.StructSize = (uint)Marshal.SizeOf(typeof(LwRecognitionRunOptions));
+                        runOptions.ReplaceFilter = 1;
+                        if (!String.IsNullOrEmpty(allowed)) runOptions.AllowedUtf8 = AllocUtf8(allowed);
+                        if (!String.IsNullOrEmpty(blocked)) runOptions.BlockedUtf8 = AllocUtf8(blocked);
+                        status = lw_ocr_run_bgr_u8_with_options(
+                            handle, imagePin.AddrOfPinnedObject(), (ulong)image.Pixels.LongLength,
+                            (uint)image.Width, (uint)image.Height, (uint)image.Stride,
+                            linesPin.AddrOfPinnedObject(), info.MaxLineCapacity,
+                            textPin.AddrOfPinnedObject(), info.MaxTextCapacity,
+                            ref nativeResult, ref runOptions, ref error);
+                    }
                     if (status != 0) throw NativeFailure("OCR识别失败 [原图 " +
                         image.Width + " x " + image.Height + "，" +
                         ((long)image.Width * image.Height) + " 像素，上限 " +
@@ -360,6 +406,7 @@ namespace LwPpocrCSharp
                             throw new InvalidOperationException("原生OCR返回了无效文本范围");
                         int offset = checked((int)line.TextOffset);
                         int length = checked((int)line.TextLength);
+                        if (length == 0 && runOptions.ReplaceFilter != 0) continue;
                         if (text[offset + length] != 0)
                             throw new InvalidOperationException("原生OCR文本缺少NUL终止符");
                         response.result.Add(ToManagedLine(line,
@@ -369,6 +416,8 @@ namespace LwPpocrCSharp
                 }
                 finally
                 {
+                    if (runOptions.BlockedUtf8 != IntPtr.Zero) Marshal.FreeHGlobal(runOptions.BlockedUtf8);
+                    if (runOptions.AllowedUtf8 != IntPtr.Zero) Marshal.FreeHGlobal(runOptions.AllowedUtf8);
                     if (textPin.IsAllocated) textPin.Free();
                     if (linesPin.IsAllocated) linesPin.Free();
                     if (imagePin.IsAllocated) imagePin.Free();
@@ -495,7 +544,7 @@ namespace LwPpocrCSharp
                 throw new PlatformNotSupportedException("C#与原生OCR ABI结构大小不匹配");
         }
 
-        private static LwError CreateError()
+        internal static LwError CreateError()
         {
             LwError error = new LwError();
             error.Message = new byte[256];
@@ -503,7 +552,7 @@ namespace LwPpocrCSharp
             return error;
         }
 
-        private static Exception NativeFailure(string operation, int status, LwError error)
+        internal static Exception NativeFailure(string operation, int status, LwError error)
         {
             int length = 0;
             if (error.Message != null)
@@ -513,7 +562,7 @@ namespace LwPpocrCSharp
             return new InvalidOperationException(operation + "(" + status + "): " + message);
         }
 
-        private static IntPtr AllocUtf8(string value)
+        internal static IntPtr AllocUtf8(string value)
         {
             byte[] bytes = Encoding.UTF8.GetBytes(value + "\0");
             IntPtr pointer = Marshal.AllocHGlobal(bytes.Length);

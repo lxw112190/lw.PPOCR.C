@@ -45,6 +45,10 @@ namespace LwPpocrWinForms
         private readonly Button exportJsonButton = new Button();
         private readonly Button clearHistoryButton = new Button();
         private readonly Button browseModelsButton = new Button();
+        private readonly Button layoutButton = new Button();
+        private readonly TextBox allowedInput = new TextBox();
+        private readonly TextBox blockedInput = new TextBox();
+        private readonly Button digitsButton = new Button();
         private readonly CheckBox classifierCheck = new CheckBox();
         private readonly NumericUpDown workerCountInput = new NumericUpDown();
         private readonly NumericUpDown warmupCountInput = new NumericUpDown();
@@ -90,6 +94,8 @@ namespace LwPpocrWinForms
             exportJsonButton.Click += ExportJson;
             clearHistoryButton.Click += delegate { performanceHistory.Items.Clear(); };
             browseModelsButton.Click += BrowseModelDirectory;
+            layoutButton.Click += OpenLayout;
+            digitsButton.Click += delegate { allowedInput.Text = "0123456789"; allowedInput.Focus(); };
             DragEnter += OnImageDragEnter;
             DragDrop += OnImageDragDrop;
             FormClosing += delegate { DisposeRuntimeObjects(); };
@@ -104,7 +110,7 @@ namespace LwPpocrWinForms
         {
             Panel toolbar = new Panel();
             toolbar.Dock = DockStyle.Top;
-            toolbar.Height = 124;
+            toolbar.Height = 158;
             toolbar.Padding = new Padding(8, 6, 8, 4);
 
             FlowLayoutPanel actions = new FlowLayoutPanel();
@@ -180,6 +186,25 @@ namespace LwPpocrWinForms
             imageMemoryHint.Margin = new Padding(8, 7, 0, 3);
             limits.Controls.Add(imageMemoryHint);
             toolbar.Controls.Add(limits);
+            FlowLayoutPanel filters = new FlowLayoutPanel();
+            filters.Dock = DockStyle.Top;
+            filters.Height = 36;
+            filters.WrapContents = false;
+            allowedInput.Width = blockedInput.Width = 144;
+            allowedInput.MaxLength = blockedInput.MaxLength = 20000;
+            allowedInput.AccessibleName = "字符白名单";
+            blockedInput.AccessibleName = "字符黑名单";
+            digitsButton.Text = "填入数字白名单";
+            digitsButton.AutoSize = true;
+            layoutButton.Text = "版面分析与区域矫正";
+            layoutButton.AutoSize = true;
+            filters.Controls.Add(CreateToolbarLabel(allowedInput.AccessibleName));
+            filters.Controls.Add(allowedInput);
+            filters.Controls.Add(CreateToolbarLabel(blockedInput.AccessibleName));
+            filters.Controls.Add(blockedInput);
+            filters.Controls.Add(digitsButton);
+            filters.Controls.Add(layoutButton);
+            toolbar.Controls.Add(filters);
             toolbar.Controls.Add(actions);
             UpdateImageMemoryHint();
             return toolbar;
@@ -460,11 +485,13 @@ namespace LwPpocrWinForms
             uint selectedWorkers = engine.WorkerCount;
             bool selectedClassifier = engineUsesClassifier;
             NativeOcr selectedEngine = engine;
+            string allowed = allowedInput.Text;
+            string blocked = blockedInput.Text;
             BackgroundWorker worker = new BackgroundWorker();
             worker.DoWork += delegate(object workerSender, DoWorkEventArgs args)
             {
                 args.Result = RunRecognitionTest(selectedEngine, selectedPath, warmups, iterations,
-                    selectedWorkers, selectedClassifier);
+                    selectedWorkers, selectedClassifier, allowed, blocked);
             };
             worker.RunWorkerCompleted += delegate(object workerSender,
                 RunWorkerCompletedEventArgs args)
@@ -494,7 +521,7 @@ namespace LwPpocrWinForms
 
         private static RecognitionTestResult RunRecognitionTest(
             NativeOcr selectedEngine, string selectedPath, uint warmups, uint iterations,
-            uint selectedWorkers, bool selectedClassifier)
+            uint selectedWorkers, bool selectedClassifier, string allowed, string blocked)
         {
             Stopwatch watch = Stopwatch.StartNew();
             DecodedBgrImage decoded = NativeOcr.DecodeToBgr(File.ReadAllBytes(selectedPath),
@@ -506,7 +533,7 @@ namespace LwPpocrWinForms
             uint index;
             for (index = 0u; index < warmups; ++index)
             {
-                response = selectedEngine.RecognizeDecoded(decoded);
+                response = selectedEngine.RecognizeDecoded(decoded, allowed, blocked);
                 expectedSignature = VerifyStableResult(expectedSignature, response);
             }
 
@@ -514,7 +541,7 @@ namespace LwPpocrWinForms
             for (index = 0u; index < iterations; ++index)
             {
                 Stopwatch runWatch = Stopwatch.StartNew();
-                response = selectedEngine.RecognizeDecoded(decoded);
+                response = selectedEngine.RecognizeDecoded(decoded, allowed, blocked);
                 runWatch.Stop();
                 times[(int)index] = runWatch.Elapsed.TotalMilliseconds;
                 expectedSignature = VerifyStableResult(expectedSignature, response);
@@ -769,6 +796,19 @@ namespace LwPpocrWinForms
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
+        private void OpenLayout(object sender, EventArgs e)
+        {
+            if (String.IsNullOrEmpty(imagePath) || !File.Exists(imagePath))
+            {
+                MessageBox.Show(this, "请先选择或拖入图片。", "版面分析",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using (DocumentLayoutForm view = new DocumentLayoutForm(
+                imagePath, modelDirectoryInput.Text, SelectedMaxImagePixels))
+                view.ShowDialog(this);
+        }
+
         private void SetBusy(bool value)
         {
             busy = value;
@@ -784,6 +824,7 @@ namespace LwPpocrWinForms
             maxImageMegapixelsInput.Enabled = !value;
             modelDirectoryInput.Enabled = !value;
             browseModelsButton.Enabled = !value;
+            allowedInput.Enabled = blockedInput.Enabled = digitsButton.Enabled = layoutButton.Enabled = !value;
             UpdateExportButtons();
             UseWaitCursor = value;
         }

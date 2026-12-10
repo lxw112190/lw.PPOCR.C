@@ -9,15 +9,15 @@ C# WinForms (.NET Framework 3.5, Windows only)
   -> lw_ocr_run_bgr_u8 C ABI
 
 Browser
-  -> Canvas decodes the selected image and emits binary P6 PPM
+  -> uploads the selected encoded image to /api/v1
   -> C++ cpp-httplib HTTP server (Windows/Linux/macOS)
-  -> PPM RGB-to-BGR conversion
-  -> lw_ocr_run_bgr_u8 C ABI
+  -> server decodes the image to BGR
+  -> native OCR and document models
 ```
 
 The pure-C runtime still has no encoded-image, HTTP, .NET, OpenCV, or JSON
-runtime dependency. The native HTTP executable statically embeds only the
-vendored `cpp-httplib` header and links the project's static OCR library.
+runtime dependency. The HTTP executable links the static OCR library and
+handles HTTP and image codecs separately.
 
 ## Build
 
@@ -150,12 +150,10 @@ On Linux/macOS, use the same arguments with
 `http://127.0.0.1:8787/`, select a common browser-supported image, and the
 page will show recognized text and scaled quadrilaterals.
 
-The browser performs encoded-image decoding because the core accepts decoded
-pixels by contract. It converts Canvas RGBA to P6 PPM RGB; the server validates
-the header, dimensions, exact payload size, and 40,000,000-pixel limit before
-converting to BGR.
+The browser uses the [versioned HTTP API](http-api.md), which receives
+encoded images directly and exposes the OCR and document modes.
 
-### API
+### Legacy API
 
 Health:
 

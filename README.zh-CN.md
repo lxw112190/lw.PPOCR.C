@@ -23,10 +23,10 @@ python -m pip install -r requirements-converter.txt
 .\examples\csharp-document-winforms\Start-Demo.ps1 -FetchSamples
 ```
 
-## v1.3.0 · 文档处理与多语言 OCR
+## v1.3.0 文档处理与多语言 OCR
 
-本次升级把原生 C Runtime 的能力扩展到整页文档处理，新增 **17 个 ONNX 模型**和一个
-**Windows x64 WinForms 文档体验工具**，可以离线体验以下功能。
+当前源码包含 **18 个 ONNX 扩展模型**和一个 **Windows x64 WinForms 文档体验工具**，
+可以离线体验文档处理与多语言 OCR。
 
 | 功能 | 使用模型 | 输出 |
 |---|---|---|
@@ -40,11 +40,12 @@ python -m pip install -r requirements-converter.txt
 | [印章文字识别与效果图](models/extensions/README.md#seal-text-detection) | PP-OCRv4_mobile_seal_det 检测，搭配所选 REC | 印章文字轮廓、校正后的文字识别结果 |
 | [11 种 PP-OCRv5 语言模型](models/extensions/multilingual.md) | 按语言或文字选择 REC，使用配套字典 | UTF-8 文本 |
 
-| 入口 | 本版覆盖 |
+| 入口 | 当前源码覆盖 |
 |---|---|
-| 原生 C API | 17 个扩展模型，含表格分类和结构识别 |
-| 新 WinForms 文档工具 | 从源码启动，提供七种体验模式 |
-| 已有便携 WinForms、离线 HTML 和 SDK | 继续提供 PP-OCRv6 基础 OCR |
+| 原生 C API | 18 个扩展模型，包含 PP-DocLayoutV4、表格分类和表格结构识别 |
+| WinForms 文档工具 | 从源码启动，提供八种模式，含 V4 版面分析与区域矫正 |
+| 便携 WinForms | PP-OCRv6 字符过滤、V4 版面分析与区域矫正 |
+| 离线 HTML 和浏览器 SDK | PP-OCRv6 OCR |
 
 ### 实测效果
 
@@ -72,7 +73,7 @@ C ABI v1 与 WASM Host ABI v1 的稳定范围继续以 Tiny 为准。Small、Med
 | 体验更大浏览器模型 | `*-ocr-demo-small.html` / `*-ocr-demo-medium.html` | Preview 附属产物；Small 按需选择；Medium 桌面优先 |
 | 网页集成 OCR | `*-web-sdk.js` / `*-web-sdk-small.js` / `*-web-sdk-medium.js` | `LwPpocr` API 相同，内嵌模型不同 |
 | 原生 C/C++ | `*-windows-x64-msvc.zip` / `*-linux-x86_64.tar.gz` | 默认内置 Tiny |
-| 直接测试基础 OCR WinForms | `*-winforms-windows-x64-net48.zip` | Windows 10/11 x64、.NET Framework 4.8，内置三模型 |
+| 体验 OCR、字符过滤和版面矫正 | `*-winforms-windows-x64-net48.zip` | Windows 10/11 x64、.NET Framework 4.8，内置三档 OCR 模型及 PP-DocLayoutV4 |
 | Android ARM64 | `*-android-arm64.aar` / `*-android-arm64-demo.apk` | Preview 附属产物；`arm64-v8a`、`minSdk 21`、Tiny |
 | 桌面 Java/JNI | `*-java-jni-windows-x64.zip` / `*-java-jni-linux-x64.tar.gz` / `*-java-jni-macos-arm64.tar.gz` | Preview 附属产物；Java 8+ 控制台接入 |
 | Node.js | `*-node-wasm.zip` | Node 18+ 原始 WASM 包，Tiny |
@@ -301,17 +302,10 @@ HTTP Demo 使用原生 C++ 和 vendored `cpp-httplib`，没有 .NET 运行时依
 .\build\bin\lw.PPOCR.C.HttpServer.exe --host 127.0.0.1 --port 8787
 ```
 
-浏览器打开 `http://127.0.0.1:8787/`，选择常见格式图片即可测试。浏览器通过 Canvas
-完成图片解码，再把像素转换成 P6 PPM 上传；服务端把 RGB 转成 BGR 后调用纯 C OCR API。
-
-接口同时接受：
-
-- 二进制 P6 PPM 请求体；
-- JSON 中 Base64 编码的 P6 PPM。
-
-详细接口、请求示例和安全边界请看
-[`docs/managed-demos.md`](docs/managed-demos.md)。该 Demo 默认用于本机或可信网络；若对公网
-开放，应在前面部署带有 HTTPS、身份认证、限流和请求大小控制的反向代理。
+浏览器打开 `http://127.0.0.1:8787/`，即可上传图片。新版 `/api/v1` 提供完整 OCR、单行识别、
+字符框和字符过滤，以及版面分析、表格转 HTML、印章识别、文档展平与 Markdown 导出。
+使用 `--model-root models` 指定仓库模型目录，即可在模型就绪后使用扩展功能。
+请求格式、模型部署和兼容旧接口的方式见 [HTTP API](docs/http-api.md)。
 
 ### 单文件离线 WASM Demo
 

@@ -109,9 +109,7 @@ internal sealed class DocumentEngine
                 args.Add(Model("doc_ori", "PP-LCNet_x1_0_doc_ori.onnx"));
             if (mode == DocumentMode.Table)
             {
-                string assets = Path.Combine(root, "build", "document-winforms", "slanet");
-                args.AddRange(new[] { "--table", Require(Path.Combine(assets, "encoder.onnx")),
-                    Require(Path.Combine(assets, "decoder.bin")) });
+                args.AddRange(new[] { "--table-onnx", Model("SLANet_plus", "inference.onnx") });
             }
             AddCharacterFilter(args, allowed, blocked);
             string output = await RunTool("lw-ocr-ppm", args.ToArray());

@@ -3,6 +3,7 @@
 #include "det_internal.h"
 #include "executor_internal.h"
 #include "lwm_read.h"
+#include "model_internal.h"
 #include "slanet_decoder.h"
 
 #include <math.h>
@@ -72,12 +73,13 @@ static lw_status load_weights(lw_table_structure* table, const uint8_t* bytes, u
     return LW_STATUS_OK;
 }
 
-lw_status lw_table_structure_create(const char* encoder_path, const uint8_t* decoder,
-                                    uint64_t decoder_size, uint32_t width, uint32_t height,
-                                    lw_table_structure** out, lw_error* error) {
+static lw_status table_create(const char* encoder_path, const uint8_t* decoder,
+                              uint64_t decoder_size, uint32_t width, uint32_t height,
+                              int direct_onnx, lw_table_structure** out, lw_error* error) {
     lw_table_structure* table;
     lw_tensor_desc desc;
     lw_status status;
+    uint8_t* embedded_decoder = NULL;
     if (out != NULL) *out = NULL;
     if (out == NULL || width == 0u || height == 0u || width > 2048u || height > 2048u) {
         lw_set_error(error, LW_STATUS_INVALID_ARGUMENT, "invalid table session dimensions or output");
@@ -88,13 +90,21 @@ lw_status lw_table_structure_create(const char* encoder_path, const uint8_t* dec
         lw_set_error(error, LW_STATUS_OUT_OF_MEMORY, "unable to allocate table session");
         return LW_STATUS_OUT_OF_MEMORY;
     }
+    if (direct_onnx) {
+        status = lw_model_load_slanet(encoder_path, &table->encoder, &embedded_decoder, &decoder_size, error);
+        if (status != LW_STATUS_OK) goto fail;
+        decoder = embedded_decoder;
+    }
     status = load_weights(table, decoder, decoder_size);
+    free(embedded_decoder);
     if (status != LW_STATUS_OK) {
         lw_set_error(error, status, "unable to load SLANet_plus decoder weights");
         goto fail;
     }
-    status = lw_model_load(encoder_path, NULL, &table->encoder, error);
-    if (status != LW_STATUS_OK) goto fail;
+    if (!direct_onnx) {
+        status = lw_model_load(encoder_path, NULL, &table->encoder, error);
+        if (status != LW_STATUS_OK) goto fail;
+    }
     lw_tensor_desc_init(&desc);
     desc.dtype = LW_DTYPE_F32;
     desc.rank = 4u;
@@ -127,6 +137,17 @@ lw_status lw_table_structure_create(const char* encoder_path, const uint8_t* dec
 fail:
     lw_table_structure_free(table);
     return status;
+}
+
+lw_status lw_table_structure_create(const char* encoder_path, const uint8_t* decoder,
+                                    uint64_t decoder_size, uint32_t width, uint32_t height,
+                                    lw_table_structure** out, lw_error* error) {
+    return table_create(encoder_path, decoder, decoder_size, width, height, 0, out, error);
+}
+
+lw_status lw_table_structure_create_onnx(const char* model_path, uint32_t width, uint32_t height,
+                                         lw_table_structure** out, lw_error* error) {
+    return table_create(model_path, NULL, 0u, width, height, 1, out, error);
 }
 
 lw_status lw_table_structure_run_f32(lw_table_structure* table, const float* nchw,

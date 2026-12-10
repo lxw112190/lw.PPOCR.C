@@ -40,6 +40,18 @@ void lw_rec_dictionary_retain(lw_rec_dictionary* dictionary);
 lw_status lw_rec_dictionary_order_text(const lw_rec_dictionary* dictionary, char* text,
                                       size_t bytes, lw_error* error);
 uint32_t lw_rec_dictionary_class_count(const lw_rec_dictionary* dictionary);
+lw_status lw_recognizer_prepare_run_filter(const lw_recognizer* recognizer,
+                                           const lw_recognition_run_options* options,
+                                           uint8_t** mask, lw_error* error);
+lw_status lw_recognizer_recognize_with_mask(
+    lw_recognizer* recognizer, const uint8_t* source, uint64_t source_byte_count,
+    uint32_t source_width, uint32_t source_height, uint32_t source_stride,
+    char* text_utf8, uint64_t text_capacity, lw_recognition_result* result, int replace_filter,
+    const uint8_t* mask, lw_ctc_span_callback callback, void* context, lw_error* error);
+void lw_rec_ctc_emit_alignment(const lw_rec_dictionary* dictionary, const uint32_t* indices,
+                               const float* scores, const float* probabilities, uint32_t steps,
+                               uint32_t classes, uint32_t resized_width, uint32_t tensor_width,
+                               lw_ctc_span_callback callback, void* context);
 uint32_t lw_rec_dictionary_max_label_byte_count(const lw_rec_dictionary* dictionary);
 
 lw_status lw_rec_dictionary_filter(const lw_rec_dictionary* dictionary,

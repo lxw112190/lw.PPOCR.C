@@ -194,12 +194,14 @@ Label 0 means wired and label 1 means wireless. Release the handle with
 `lw_document_orientation_free`. SLANet_plus provides cell geometry and
 structure. The separate OCR model supplies the recognized cell text.
 
-Prepare the assets once with the Python ONNX tooling. Inference uses the C
-runtime and does not need Python or ONNX Runtime.
+Load the bundled official SLANet_plus ONNX with
+`lw_table_structure_create_onnx`. The importer reads the weights from the
+ONNX `Loop` body and lowers its recurrent decoder to the C implementation.
+The original split encoder/decoder API and CLI option remain available for
+existing integrations.
 
 ```sh
-python tools/prepare_slanet_assets.py models/extensions/SLANet_plus/inference.onnx build/slanet
-lw-ocr-ppm det.lwm cls.lwm rec.lwm ppocr_keys.txt table.ppm --table build/slanet/encoder.onnx build/slanet/decoder.bin
+lw-ocr-ppm det.lwm cls.lwm rec.lwm ppocr_keys.txt table.ppm --table-onnx models/extensions/SLANet_plus/inference.onnx
 ```
 
 Pass a cropped table as the PPM input. The line beginning with `table_html=`

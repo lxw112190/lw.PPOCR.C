@@ -26,7 +26,8 @@ def main() -> int:
     framework = Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8"
     references = ["mscorlib", "System", "System.Core", "System.Drawing", "System.Web.Extensions", "System.Windows.Forms"]
     sources = [ROOT / "examples/csharp-common" / name for name in ("NativeOcr.cs", "OcrModels.cs")]
-    sources += [ROOT / "examples/csharp-winforms" / name for name in ("MainForm.cs", "OcrResultExporter.cs", "Program.cs")]
+    sources += [ROOT / "examples/csharp-winforms" / name for name in
+                ("MainForm.cs", "DocumentLayoutForm.cs", "OcrResultExporter.cs", "Program.cs")]
     sources += [ROOT / "tests/csharp_image_limits_contract.cs"]
     with tempfile.TemporaryDirectory(prefix="lw-csharp-limits-") as directory:
         staging = Path(directory)

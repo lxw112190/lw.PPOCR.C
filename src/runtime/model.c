@@ -88,8 +88,9 @@ static FILE* lw_open_read_utf8(const char* path_utf8) {
 }
 #endif
 
-lw_status lw_model_load(const char* path_utf8, const lw_model_options* options,
-                        lw_model** out_model, lw_error* error) {
+static lw_status load_model(const char* path_utf8, const lw_model_options* options,
+                            lw_model** out_model, uint8_t** decoder, uint64_t* decoder_size,
+                            lw_error* error) {
     FILE* file;
     long length;
     uint64_t limit = LW_DEFAULT_MAX_FILE_SIZE;
@@ -170,7 +171,8 @@ lw_status lw_model_load(const char* path_utf8, const lw_model_options* options,
     }
     /* Do not expose even a successfully read file until its complete binary
      * structure, operator subset, checksums and table ranges are trusted. */
-    status = memcmp(model->bytes, "LWM0", 4u) == 0
+    status = decoder != NULL ? lw_import_slanet(model, decoder, decoder_size, error) :
+             memcmp(model->bytes, "LWM0", 4u) == 0
                  ? lw_validate_lwm_v0(model, error) : lw_import_onnx(model, error);
     if (status != LW_STATUS_OK) {
         lw_model_free(model);
@@ -179,6 +181,18 @@ lw_status lw_model_load(const char* path_utf8, const lw_model_options* options,
     *out_model = model;
     lw_set_error(error, LW_STATUS_OK, "");
     return LW_STATUS_OK;
+}
+
+lw_status lw_model_load(const char* path_utf8, const lw_model_options* options,
+                        lw_model** out_model, lw_error* error) {
+    return load_model(path_utf8, options, out_model, NULL, NULL, error);
+}
+
+lw_status lw_model_load_slanet(const char* path, lw_model** encoder, uint8_t** decoder,
+                               uint64_t* decoder_size, lw_error* error) {
+    *decoder = NULL;
+    *decoder_size = 0u;
+    return load_model(path, NULL, encoder, decoder, decoder_size, error);
 }
 
 void lw_model_free(lw_model* model) {

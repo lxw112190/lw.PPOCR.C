@@ -427,20 +427,99 @@ static uint32_t ox_value_info(ox_graph* g,ox_reader r,int input) {
     }
     return id;
 }
-static void ox_parse_graph(ox_graph* g,ox_reader r) {
+static void ox_slanet_weights(ox_graph* g, ox_reader graph, uint8_t* decoder, uint32_t bytes) {
+    static const struct { const char* name; uint32_t elements; } weights[] = {
+        {"linear_0.w_0",96u*256u}, {"linear_1.w_0",256u*256u},
+        {"linear_1.b_0",256u}, {"linear_2.w_0",256u},
+        {"Transpose.3",146u*768u}, {"gru_cell_0.b_0",768u},
+        {"Transpose.5",256u*768u}, {"gru_cell_0.b_1",768u},
+        {"linear_3.w_0",256u*256u}, {"linear_3.b_0",256u},
+        {"linear_4.w_0",256u*50u}, {"linear_4.b_0",50u},
+        {"linear_5.w_0",256u*256u}, {"linear_5.b_0",256u},
+        {"linear_6.w_0",256u*8u}, {"linear_6.b_0",8u}
+    };
+    ox_reader body={NULL,NULL};
+    const uint8_t* payloads[16]={0};
     unsigned f,w;
+    uint32_t i,offset=12u;
+    while(ox_tag(g,&graph,&f,&w)) {
+        if(f==1u && w==2u) {
+            ox_reader node=ox_child(g,&graph), attribute={NULL,NULL};
+            char op[48]={0};
+            while(ox_tag(g,&node,&f,&w)) {
+                if(f==4u && w==2u) ox_string(g,&node,op,sizeof(op));
+                else if(f==5u && w==2u) attribute=ox_child(g,&node);
+                else ox_skip(g,&node,w);
+            }
+            if(strcmp(op,"Loop")!=0) continue;
+            OX_REQUIRE(g,body.p==NULL && attribute.p!=NULL,"SLANet requires one decoder Loop");
+            while(ox_tag(g,&attribute,&f,&w)) {
+                if(f==6u && w==2u) body=ox_child(g,&attribute);
+                else ox_skip(g,&attribute,w);
+            }
+        } else ox_skip(g,&graph,w);
+    }
+    OX_REQUIRE(g,body.p!=NULL,"SLANet decoder Loop body is missing");
+    while(ox_tag(g,&body,&f,&w)) {
+        if(f==5u && w==2u) {
+            ox_reader tensor=ox_child(g,&body), raw={NULL,NULL};
+            char name[128]={0};
+            uint32_t dtype=0u;
+            while(ox_tag(g,&tensor,&f,&w)) {
+                if(f==2u && w==0u) dtype=(uint32_t)ox_var(g,&tensor);
+                else if(f==8u && w==2u) ox_string(g,&tensor,name,sizeof(name));
+                else if(f==9u && w==2u) raw=ox_child(g,&tensor);
+                else ox_skip(g,&tensor,w);
+            }
+            for(i=0u;i<sizeof(weights)/sizeof(weights[0]);++i) {
+                if(strcmp(name,weights[i].name)!=0) continue;
+                OX_REQUIRE(g,payloads[i]==NULL && dtype==1u && raw.p!=NULL &&
+                           (size_t)(raw.end-raw.p)==weights[i].elements*4u,"invalid SLANet decoder tensor");
+                payloads[i]=raw.p;
+                break;
+            }
+        } else ox_skip(g,&body,w);
+    }
+    memcpy(decoder,"LWSL",4u);
+    ox_put32(decoder+4u,1u);
+    ox_put32(decoder+8u,bytes-12u);
+    for(i=0u;i<sizeof(weights)/sizeof(weights[0]);++i) {
+        uint32_t size=weights[i].elements*4u;
+        OX_REQUIRE(g,payloads[i]!=NULL && size<=bytes-offset,"SLANet decoder weight is missing");
+        memcpy(decoder+offset,payloads[i],size);
+        offset+=size;
+    }
+    OX_REQUIRE(g,offset==bytes,"SLANet decoder weight size mismatch");
+}
+
+static void ox_parse_graph(ox_graph* g,ox_reader r,int slanet) {
+    unsigned f,w;
+    const uint32_t feature=slanet?ox_value_id(g,"p2o.pd_op.transpose.0.0"):OX_NONE;
     while(ox_tag(g,&r,&f,&w)) {
-        if(f==1u && w==2u) ox_parse_node(g,ox_child(g,&r));
+        if(f==1u && w==2u) {
+            ox_reader node=ox_child(g,&r);
+            if(!slanet || !g->values[feature].defined) ox_parse_node(g,node);
+        }
         else if(f==5u && w==2u) ox_tensor(g,ox_child(g,&r),OX_NONE);
         else if(f==11u && w==2u) {
             OX_REQUIRE(g,g->input_count<8u,"ONNX graph input budget");
             g->inputs[g->input_count++]=ox_value_info(g,ox_child(g,&r),1);
-        } else if(f==12u && w==2u) {
+        } else if(!slanet && f==12u && w==2u) {
             OX_REQUIRE(g,g->output_count<8u,"ONNX graph output budget");
             g->outputs[g->output_count]=ox_value_info(g,ox_child(g,&r),0);
             ++g->output_count;
         } else if(f==15u) ox_bad(g,LW_STATUS_UNSUPPORTED,"ONNX sparse initializers unsupported");
         else ox_skip(g,&r,w);
+    }
+    if(slanet) {
+        OX_REQUIRE(g,g->values[feature].defined,"SLANet encoder output is missing");
+        g->outputs[0]=feature;
+        g->output_count=1u;
+        g->declared_outputs[0].dtype=LW_DTYPE_F32;
+        g->declared_outputs[0].rank=3u;
+        g->declared_outputs[0].dimensions[0]=1;
+        g->declared_outputs[0].dimensions[1]=-1;
+        g->declared_outputs[0].dimensions[2]=96;
     }
 }
 static ox_attr* ox_attr_find(ox_node* n,const char* name) {
@@ -1456,7 +1535,7 @@ static void ox_serialize(ox_graph* g,lw_model* model) {
     for(k=0u;k<size;++k) { hash^=b[k]; hash*=UINT64_C(1099511628211); }
     ox_put64(b+128u,hash); free(model->bytes); model->bytes=b; model->byte_count=size;
 }
-lw_status lw_import_onnx(lw_model* model,lw_error* error) {
+static lw_status import_onnx(lw_model* model,uint8_t* decoder,uint32_t decoder_size,lw_error* error) {
     ox_graph* g=(ox_graph*)calloc(1u,sizeof(*g)); lw_status status; uint32_t i;
     if(g==NULL) { lw_set_error(error,LW_STATUS_OUT_OF_MEMORY,"ONNX importer allocation"); return LW_STATUS_OUT_OF_MEMORY; }
     g->error=error; g->status=LW_STATUS_INVALID_FORMAT;
@@ -1486,7 +1565,8 @@ lw_status lw_import_onnx(lw_model* model,lw_error* error) {
                 g->values=(ox_value*)calloc(g->value_capacity,sizeof(*g->values));
                 g->nodes=(ox_node*)calloc(g->node_capacity,sizeof(*g->nodes));
                 if(g->values==NULL || g->nodes==NULL) ox_bad(g,LW_STATUS_OUT_OF_MEMORY,"ONNX graph tables allocation");
-                ox_parse_graph(g,graph);
+                ox_parse_graph(g,graph,decoder!=NULL);
+                if(decoder!=NULL) ox_slanet_weights(g,graph,decoder,decoder_size);
             } else if(f==8u && w==2u) {
                 ox_reader c=ox_child(g,&r); unsigned cf,cw; char domain[128]={0}; uint64_t version=0u;
                 while(ox_tag(g,&c,&cf,&cw)) {
@@ -1518,4 +1598,36 @@ lw_status lw_import_onnx(lw_model* model,lw_error* error) {
     status=g->status;
     if(g->values!=NULL) for(i=0u;i<g->value_count;++i) { free(g->values[i].name); free(g->values[i].owned); }
     free(g->values); free(g->nodes); free(g->escape); free(g); return status;
+}
+
+lw_status lw_import_onnx(lw_model* model,lw_error* error) {
+    return import_onnx(model,NULL,0u,error);
+}
+
+lw_status lw_import_slanet(lw_model* model,uint8_t** decoder,uint64_t* decoder_size,lw_error* error) {
+    /* Specialized lowering of the bundled decoder graph. Pin the full graph
+     * because changing Loop topology can change semantics with the same weights. */
+    const uint32_t bytes=12u+4u*(96u*256u+256u*256u+512u+146u*768u+768u+
+        256u*768u+768u+2u*(256u*256u+256u)+256u*50u+50u+256u*8u+8u);
+    uint64_t fingerprint=UINT64_C(14695981039346656037);
+    size_t i;
+    lw_status status;
+    if(model->byte_count==7782138u)
+        for(i=0u;i<model->byte_count;++i) {
+            fingerprint^=model->bytes[i];
+            fingerprint*=UINT64_C(1099511628211);
+        }
+    if(fingerprint!=UINT64_C(0x1dda9c002a2ba3b0)) {
+        lw_set_error(error,LW_STATUS_UNSUPPORTED,"SLANet requires the bundled official ONNX export");
+        return LW_STATUS_UNSUPPORTED;
+    }
+    *decoder=(uint8_t*)malloc(bytes);
+    if(*decoder==NULL) {
+        lw_set_error(error,LW_STATUS_OUT_OF_MEMORY,"unable to allocate SLANet decoder weights");
+        return LW_STATUS_OUT_OF_MEMORY;
+    }
+    status=import_onnx(model,*decoder,bytes,error);
+    if(status==LW_STATUS_OK) *decoder_size=bytes;
+    else { free(*decoder); *decoder=NULL; }
+    return status;
 }

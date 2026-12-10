@@ -74,7 +74,8 @@ def main() -> int:
     copy(native, staging / "lw_ppocr_c.dll")
     sources = [ROOT / "examples/csharp-common" / name for name in ("NativeOcr.cs", "OcrModels.cs")]
     sources += [ROOT / "examples/csharp-winforms" / name for name in
-                ("MainForm.cs", "OcrResultExporter.cs", "Program.cs", "Properties/AssemblyInfo.cs")]
+                ("MainForm.cs", "DocumentLayoutForm.cs", "OcrResultExporter.cs",
+                 "Program.cs", "Properties/AssemblyInfo.cs")]
     references = ["mscorlib", "System", "System.Core", "System.Drawing", "System.Web.Extensions", "System.Windows.Forms"]
     command = [str(args.csc.resolve()), "/nologo", "/noconfig", "/target:winexe", "/platform:x64",
                "/optimize+", "/warnaserror+", "/langversion:7.3", "/nostdlib+",
@@ -100,14 +101,22 @@ def main() -> int:
                 raise ValueError(f"model catalog SHA-256 mismatch: {source}")
             copy(source, destination / filename)
         copy(ROOT / "models/ppocrv6-tiny/sample.jpg", destination / "sample.jpg")
+    layout = ROOT / "models/extensions/PP-DocLayoutV4"
+    manifest = json.loads((layout / "manifest.json").read_text(encoding="utf-8"))
+    destination = staging / "models/extensions/PP-DocLayoutV4"
+    for filename, entry in manifest["source"]["files"].items():
+        source = layout / filename
+        if source.stat().st_size != entry["bytes"] or digest(source) != entry["sha256"]:
+            raise ValueError(f"PP-DocLayoutV4 model asset mismatch: {source}. Run git lfs pull.")
+        copy(source, destination / filename)
+    copy(layout / "manifest.json", destination / "manifest.json")
     for filename in ("LICENSE", "THIRD-PARTY-NOTICES.md", "sbom.cdx.json"):
         copy(ROOT / filename, staging / filename)
     copy(ROOT / "licenses/PaddleOCR-models-APACHE-2.0.txt", staging / "licenses/PaddleOCR-models-APACHE-2.0.txt")
     copy(ROOT / "docs/winforms-portable-demo.md", staging / "README.md")
     copy(ROOT / "models/ppocrv6-models.json", staging / "MODEL-CATALOG.json")
-    for directory in ("csharp-common", "csharp-winforms"):
-        for source in sorted((ROOT / "examples" / directory).rglob("*.cs")):
-            copy(source, staging / "source" / directory / source.relative_to(ROOT / "examples" / directory))
+    for source in sources:
+        copy(source, staging / "source" / source.relative_to(ROOT / "examples"))
     project_sources = [str(path.relative_to(ROOT / "examples")).replace("/", "\\") for path in sources]
     (staging / "source/LwPpocrDemo.csproj").write_text(
         '<?xml version="1.0" encoding="utf-8"?>\n'

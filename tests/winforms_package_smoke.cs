@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -50,15 +51,61 @@ internal static class WinFormsPackageSmoke
                         actual = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
                     if (actual != expected) throw new InvalidOperationException(variant + " full text checksum: " + actual);
                     Console.WriteLine(variant + " workers=" + workers + " lines=16 sha256=" + actual);
+                    if (variant == "tiny" && workers == 4u)
+                    {
+                        string sample = Path.Combine(models, "sample.jpg");
+                        OcrResponse restricted = engine.RecognizeFile(sample, "0123456789", "0");
+                        string digits = String.Concat(restricted.result.Select(line => line.text));
+                        if (digits.Length == 0 || digits.Any(ch => ch < '1' || ch > '9'))
+                            throw new InvalidOperationException("CTC allow/block filter failed");
+                        string restored = String.Join("\n", engine.RecognizeFile(sample).result.Select(line => line.text));
+                        if (restored != text) throw new InvalidOperationException("CTC filter leaked to the next call");
+                    }
                 }
             }
-            Console.WriteLine("packaged WinForms constructor and six real OCR calls: PASS");
+            VerifyLayout(package, assembly);
+            Console.WriteLine("packaged WinForms UI, six OCR cases, character filters and rectified layout: PASS");
             return 0;
         }
         catch (Exception error)
         {
             Console.Error.WriteLine(error);
             return 1;
+        }
+    }
+
+    private static void VerifyLayout(string package, Assembly assembly)
+    {
+        string models = Path.Combine(package, "models");
+        string sample = Path.Combine(models, "sample.jpg");
+        string model = Path.Combine(models, "extensions", "PP-DocLayoutV4", "inference.onnx");
+        Type window = assembly.GetType("LwPpocrWinForms.DocumentLayoutForm", true);
+        using (Form form = (Form)Activator.CreateInstance(window, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, new object[] { sample, models, NativeOcr.DefaultMaxImagePixels }, null))
+        {
+            if (form.Controls.Find("analyzeLayout", true).Length != 1)
+                throw new InvalidOperationException("missing PP-DocLayoutV4 command");
+        }
+        Type layout = assembly.GetType("LwPpocrWinForms.DocumentLayout", true);
+        object analysis = layout.GetMethod("Analyze", BindingFlags.NonPublic | BindingFlags.Static).Invoke(
+            null, new object[] { model, sample, NativeOcr.DefaultMaxImagePixels });
+        Array regions = (Array)analysis.GetType().GetField("Regions").GetValue(analysis);
+        if (regions.Length == 0) throw new InvalidOperationException("packaged layout returned no regions");
+        object[] arguments = { analysis, regions.GetValue(0), 0u };
+        MethodInfo rectify = layout.GetMethod("Rectify", BindingFlags.NonPublic | BindingFlags.Static);
+        using (Bitmap crop = (Bitmap)rectify.Invoke(null, arguments))
+        {
+            if (crop == null || crop.Width < 2 || crop.Height < 2)
+                throw new InvalidOperationException("packaged layout returned an empty crop");
+            Console.WriteLine("layout regions=" + regions.Length + " crop=" + crop.Width + "x" + crop.Height);
+        }
+        // Also exercise the perspective path. The built-in example is already upright.
+        float[] deformation = (float[])analysis.GetType().GetField("Deformation").GetValue(analysis);
+        Array.Copy(new[] { 3f, 1f, 4f, 0.02f, -0.03f }, deformation, deformation.Length);
+        using (Bitmap crop = (Bitmap)rectify.Invoke(null, arguments))
+        {
+            if (crop == null || (uint)arguments[2] != 2u)
+                throw new InvalidOperationException("packaged perspective correction did not run");
         }
     }
 }

@@ -303,6 +303,28 @@ lw_status lw_document_layout_v4_regions(
     return LW_STATUS_OK;
 }
 
+lw_status lw_document_layout_v4_analyze_bgr_u8(
+    lw_document_layout* layout, const uint8_t* source, uint64_t source_bytes,
+    uint32_t width, uint32_t height, uint32_t stride, float score_threshold,
+    lw_layout_v4_region* regions, uint32_t capacity, uint32_t* count,
+    float deformation[5], lw_error* error) {
+    lw_document_layout_v4_output* raw;
+    lw_status status;
+    if (count == NULL || deformation == NULL) return LW_STATUS_INVALID_ARGUMENT;
+    *count = 0u;
+    raw = (lw_document_layout_v4_output*)malloc(sizeof(*raw));
+    if (raw == NULL) return LW_STATUS_OUT_OF_MEMORY;
+    status = lw_document_layout_v4_run_bgr_u8(layout, source, source_bytes, width, height, stride,
+                                             raw, error);
+    if (status == LW_STATUS_OK) {
+        status = lw_document_layout_v4_regions(raw, width, height, score_threshold,
+                                               regions, capacity, count);
+        if (status == LW_STATUS_OK) memcpy(deformation, raw->deformation, sizeof(raw->deformation));
+    }
+    free(raw);
+    return status;
+}
+
 static void multiply_matrix(const double left[9], const double right[9], double result[9]) {
     double product[9];
     uint32_t i, j;
@@ -354,6 +376,30 @@ static void page_homography(uint32_t width, uint32_t height, double roll, double
     multiply_matrix(rotation, matrix, matrix);
     multiply_matrix(deskew, matrix, matrix);
     multiply_matrix(position_output, matrix, matrix);
+}
+
+lw_layout_correction lw_document_layout_v4_plan_correction(
+    uint32_t width, uint32_t height, const float deformation[5],
+    uint32_t* quarter_turns, double homography[9]) {
+    double roll, confidence, shear, kx, ky, angle, quarter, tilt;
+    uint32_t quadrant;
+    if (quarter_turns == NULL || homography == NULL) return LW_LAYOUT_CORRECTION_NONE;
+    *quarter_turns = 0u;
+    if (deformation == NULL || !width || !height) return LW_LAYOUT_CORRECTION_NONE;
+    roll = deformation[0]; confidence = deformation[1]; shear = deformation[2];
+    kx = deformation[3]; ky = deformation[4];
+    if (!isfinite(roll) || !isfinite(confidence) || confidence < 0.9f || !isfinite(shear) ||
+        fabs(shear) >= 89.0 || !isfinite(kx) || !isfinite(ky)) return LW_LAYOUT_CORRECTION_NONE;
+    angle = fmod(roll, 360.0);
+    quarter = round_even(angle / 90.0);
+    tilt = fmax(atan(fabs(kx) * height / (2.0 * width)), atan(fabs(ky) * width / (2.0 * height)));
+    quadrant = (uint32_t)((int32_t)quarter + 4) % 4u;
+    *quarter_turns = (4u - quadrant) % 4u;
+    if (fabs(angle - quarter * 90.0) >= 2.0 || fabs(shear) >= 2.0 || tilt >= 2.0 * RADIANS) {
+        page_homography(width, height, angle, shear, kx, ky, quadrant, homography);
+        return LW_LAYOUT_CORRECTION_HOMOGRAPHY;
+    }
+    return quadrant ? LW_LAYOUT_CORRECTION_QUARTER_TURN : LW_LAYOUT_CORRECTION_NONE;
 }
 
 /* Returns min-x, min-y, width, height. */
@@ -463,24 +509,13 @@ lw_status lw_document_layout_v4_rectify_bgr_u8(
     for (i = 0u; i < 4u; ++i)
         if (!isfinite(original[i].x) || !isfinite(original[i].y)) return LW_STATUS_INVALID_ARGUMENT;
     base_w = w = right - left; base_h = h = bottom - top;
-    if (deformation != NULL) {
-        double roll = deformation[0], confidence = deformation[1], shear = deformation[2];
-        double kx = deformation[3], ky = deformation[4];
-        if (isfinite(roll) && isfinite(confidence) && confidence >= 0.9f && isfinite(shear) &&
-            fabs(shear) < 89.0 && isfinite(kx) && isfinite(ky)) {
-            double angle = fmod(roll, 360.0), quarter = round_even(angle / 90.0);
-            double tilt = fmax(atan(fabs(kx) * height / (2.0 * width)), atan(fabs(ky) * width / (2.0 * height)));
-            uint32_t quadrant = (uint32_t)((int32_t)quarter + 4) % 4u;
-            if (fabs(angle - quarter * 90.0) >= 2.0 || fabs(shear) >= 2.0 || tilt >= 2.0 * RADIANS) {
-                page_homography(width, height, angle, shear, kx, ky, quadrant, forward);
-                if (plan_warp(original, forward, polygon, inverse, &w, &h)) kind = LW_LAYOUT_CORRECTION_HOMOGRAPHY;
-            }
-            if (kind == LW_LAYOUT_CORRECTION_NONE && quadrant != 0u) {
-                turns = (4u - quadrant) % 4u;
-                kind = LW_LAYOUT_CORRECTION_QUARTER_TURN;
-                if (turns % 2u != 0u) { w = base_h; h = base_w; }
-            }
-        }
+    kind = lw_document_layout_v4_plan_correction(width, height, deformation, &turns, forward);
+    if (kind == LW_LAYOUT_CORRECTION_HOMOGRAPHY &&
+        !plan_warp(original, forward, polygon, inverse, &w, &h)) {
+        kind = turns ? LW_LAYOUT_CORRECTION_QUARTER_TURN : LW_LAYOUT_CORRECTION_NONE;
+    }
+    if (kind == LW_LAYOUT_CORRECTION_QUARTER_TURN && turns % 2u != 0u) {
+        w = base_h; h = base_w;
     }
     if (kind != LW_LAYOUT_CORRECTION_HOMOGRAPHY) {
         for (i = 0u; i < 4u; ++i) polygon[i] = (layout_point){trunc(original[i].x), trunc(original[i].y)};

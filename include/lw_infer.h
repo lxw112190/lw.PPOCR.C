@@ -353,6 +353,51 @@ LW_API lw_status lw_recognizer_recognize_bgr_u8(lw_recognizer* recognizer, const
                                                 uint32_t source_height, uint32_t source_stride,
                                                 char* text_utf8, uint64_t text_capacity,
                                                 lw_recognition_result* result, lw_error* error);
+/* A collapsed CTC token in visual order. The column interval is half-open.
+ * text_utf8 is borrowed for the duration of the callback. Score is the
+ * probability at the first column of the run. */
+typedef struct lw_ctc_span {
+    const char* text_utf8;
+    uint32_t text_bytes;
+    uint32_t start_column;
+    uint32_t end_column;
+    float score;
+} lw_ctc_span;
+
+/* For full OCR, calls can arrive concurrently and out of line order. Calls for
+ * an individual line stay ordered. Copy any required text before returning. */
+typedef void (*lw_ctc_span_callback)(void* context, uint32_t line_index,
+                                    const lw_ctc_span* span, uint32_t time_steps,
+                                    uint32_t resized_width, uint32_t tensor_width);
+
+/* Estimate one character quadrilateral in the line's source image. Pass the
+ * adjacent visual spans, or NULL at either edge. Only their columns are read.
+ * rotation_degrees is the applied text-line classification rotation (0/180). */
+LW_API lw_status lw_ctc_estimate_character_box(
+    const lw_detection_box* box, uint32_t rotation_degrees,
+    const lw_ctc_span* span, const lw_ctc_span* previous, const lw_ctc_span* next,
+    uint32_t time_steps, uint32_t resized_width, uint32_t tensor_width,
+    lw_polygon_point corners[4]);
+
+/* Pass a NULL options pointer for default recognition. With replace_filter
+ * set to 1 the supplied UTF-8 sets replace the handle's defaults for this run.
+ * Two NULL sets clear the defaults. An empty allowed set permits only blank.
+ * Discard callback data if the operation reports an error. */
+typedef struct lw_recognition_run_options {
+    uint32_t struct_size;
+    uint32_t replace_filter;
+    const char* allowed_utf8;
+    const char* blocked_utf8;
+    lw_ctc_span_callback alignment;
+    void* alignment_context;
+} lw_recognition_run_options;
+
+LW_API lw_status lw_recognizer_recognize_bgr_u8_with_options(
+    lw_recognizer* recognizer, const uint8_t* source, uint64_t source_byte_count,
+    uint32_t source_width, uint32_t source_height, uint32_t source_stride,
+    char* text_utf8, uint64_t text_capacity, lw_recognition_result* result,
+    const lw_recognition_run_options* options, lw_error* error);
+
 LW_API void lw_classifier_options_init(lw_classifier_options* options);
 LW_API void lw_classifier_info_init(lw_classifier_info* info);
 LW_API void lw_classification_result_init(lw_classification_result* result);
@@ -441,11 +486,25 @@ typedef enum lw_layout_correction {
     LW_LAYOUT_CORRECTION_HOMOGRAPHY = 2
 } lw_layout_correction;
 
+/* Plan a page correction using PP-DocLayoutV4 deformation. The 3x3 row-major
+ * forward matrix is defined when the result is LW_LAYOUT_CORRECTION_HOMOGRAPHY. */
+LW_API lw_layout_correction lw_document_layout_v4_plan_correction(
+    uint32_t width, uint32_t height, const float deformation[5],
+    uint32_t* quarter_turns, double homography[9]);
+
 /* Decode and sort confident regions, then remove redundant detections.
  * Use NULL regions and zero capacity to query the count. */
 LW_API lw_status lw_document_layout_v4_regions(
     const lw_document_layout_v4_output* output, uint32_t width, uint32_t height, float score_threshold,
     lw_layout_v4_region* regions, uint32_t capacity, uint32_t* count);
+
+/* Run layout and decode regions without allocating the raw relation tensor in
+ * the caller. Supply up to LW_DOCUMENT_LAYOUT_V4_QUERIES entries and five floats. */
+LW_API lw_status lw_document_layout_v4_analyze_bgr_u8(
+    lw_document_layout* layout, const uint8_t* source, uint64_t source_bytes,
+    uint32_t width, uint32_t height, uint32_t stride, float score_threshold,
+    lw_layout_v4_region* regions, uint32_t capacity, uint32_t* count,
+    float deformation[5], lw_error* error);
 
 /* Crop and straighten one region using the page deformation. A NULL deformation
  * gives a plain crop. Pixels outside the region are white. Pass NULL crop and
@@ -458,6 +517,10 @@ LW_API lw_status lw_document_layout_v4_rectify_bgr_u8(
 LW_API lw_status lw_table_structure_create(
     const char* encoder_path, const uint8_t* decoder, uint64_t decoder_size,
     uint32_t width, uint32_t height, lw_table_structure** out, lw_error* error);
+/* Load the bundled official SLANet_plus ONNX with its decoder Loop. */
+LW_API lw_status lw_table_structure_create_onnx(
+    const char* model_path, uint32_t input_width, uint32_t input_height,
+    lw_table_structure** out, lw_error* error);
 LW_API void lw_table_structure_free(lw_table_structure* table);
 /* Use a 488 x 488 session. Outputs have capacity rows of 50 probabilities
  * and eight box coordinates mapped to source-image pixels (unclipped). */
@@ -573,6 +636,11 @@ LW_API lw_status lw_ocr_run_bgr_u8(lw_ocr* ocr, const uint8_t* source, uint64_t 
                                    uint32_t source_stride, lw_ocr_line* lines,
                                    uint32_t line_capacity, char* text_utf8, uint64_t text_capacity,
                                    lw_ocr_result* result, lw_error* error);
+LW_API lw_status lw_ocr_run_bgr_u8_with_options(
+    lw_ocr* ocr, const uint8_t* source, uint64_t source_byte_count, uint32_t source_width,
+    uint32_t source_height, uint32_t source_stride, lw_ocr_line* lines,
+    uint32_t line_capacity, char* text_utf8, uint64_t text_capacity, lw_ocr_result* result,
+    const lw_recognition_run_options* options, lw_error* error);
 LW_API const char* lw_status_string(lw_status status);
 
 #ifdef __cplusplus
