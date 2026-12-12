@@ -178,6 +178,15 @@ int main(void) {
             fprintf(stderr, "dispatched scalar binary differs from scalar output\n");
             return 1;
         }
+        if (operation == LW_SCALAR_BINARY_MUL || operation == LW_SCALAR_BINARY_ADD) {
+            status = lw_scalar_binary_f32(operation, flat_scalar, 0u, NULL, flat_left, 1u,
+                                          flat_dimensions, flat_dispatched_output, 1u, flat_dimensions);
+            if (!expect_status("left-scalar binary", status, LW_STATUS_OK) ||
+                memcmp(flat_output, flat_dispatched_output, sizeof(flat_output)) != 0) {
+                fprintf(stderr, "left-scalar binary differs from right-scalar output\n");
+                return 1;
+            }
+        }
         print_values(scalar_names[index], flat_output, 10u);
     }
 

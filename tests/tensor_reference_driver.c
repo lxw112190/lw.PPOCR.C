@@ -242,6 +242,13 @@ int main(void) {
         return 1;
     }
     print_values("slice", slice_output, 8u);
+    {
+        const int32_t starts[] = {0, 1}, ends[] = {3, 3}, steps[] = {2, 1};
+        status = lw_scalar_slice_f32(tensor_input, slice_output, 3u, slice_input_dimensions,
+                                     slice_output_dimensions, 2u, starts, ends, slice_axes, steps);
+        if (!expect_status("slice rows", status, LW_STATUS_OK)) return 1;
+        print_values("slice_rows", slice_output, 8u);
+    }
 
     /* A fractional height scale must retain the general coordinate path. */
     status = lw_scalar_resize_nearest_f32(

@@ -259,6 +259,12 @@ lw_status lw_scalar_binary_f32(lw_scalar_binary_op operation, const float* left,
         dispatch_binary_contiguous_f32(operation, left, right, output, output_count);
         return LW_STATUS_OK;
     }
+    /* PP-OCRv5 exports put the scale before the feature map. */
+    if ((operation == LW_SCALAR_BINARY_MUL || operation == LW_SCALAR_BINARY_ADD) &&
+        left_count == 1u && right_count == output_count) {
+        dispatch_binary_right_scalar_f32(operation, right, left[0], output, output_count);
+        return LW_STATUS_OK;
+    }
     if (left_count == output_count && right_count == 1u) {
         dispatch_binary_right_scalar_f32(operation, left, right[0], output, output_count);
         return LW_STATUS_OK;

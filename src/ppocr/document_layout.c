@@ -2,6 +2,7 @@
 #include "error_internal.h"
 #include "db_geometry_internal.h"
 #include "executor_internal.h"
+#include "session_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -65,7 +66,7 @@ static lw_status layout_create(const char* model_path, const lw_session_options*
         inputs[i].dimensions[1] = i == 1u ? 3 : 2;
         if (i == 1u) inputs[i].dimensions[2] = inputs[i].dimensions[3] = 800;
     }
-    status = lw_session_create(layout->model, inputs, 3u, options, &layout->session, error);
+    status = lw_session_create_document(layout->model, inputs, 3u, options, &layout->session, error);
     if (status != LW_STATUS_OK) goto fail;
     lw_session_info_init(&info);
     if (lw_session_get_info(layout->session, &info) != LW_STATUS_OK || info.output_count != output_count)

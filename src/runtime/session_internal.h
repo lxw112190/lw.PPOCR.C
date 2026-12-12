@@ -16,6 +16,7 @@
 #define LW_WORKSPACE_ALIGNMENT 64u
 #define LW_SESSION_PLAN_CTC_GREEDY UINT32_C(1)
 #define LW_SESSION_PLAN_METADATA_ONLY UINT32_C(2)
+#define LW_SESSION_PLAN_DOCUMENT UINT32_C(4)
 
 typedef enum lw_prepared_constant_kind {
     LW_PREPARED_CONSTANT_NONE = 0,
@@ -137,6 +138,7 @@ struct lw_session {
     uint64_t ctc_logits_scratch_elements;
     lw_thread_pool* thread_pool;
     uint32_t intra_op_thread_count;
+    int document_kernels;
     /* Borrowed pool used only by the CTC head projection: lets the recognizer
      * share one intra-op pool across its width-slot sessions instead of each
      * session owning a full pool.  Never owned by the session. */
@@ -150,6 +152,9 @@ lw_status lw_resolve_shapes(lw_session* session, uint64_t max_tensor_size, lw_er
 lw_status lw_resolve_import_node(lw_session* session, const uint8_t* node,
                                 uint64_t max_tensor_size, lw_error* error);
 lw_status lw_plan_workspace(lw_session* session, uint64_t max_workspace_size, lw_error* error);
+lw_status lw_session_create_document(const lw_model* model, const lw_tensor_desc* inputs,
+                                     uint32_t input_count, const lw_session_options* options,
+                                     lw_session** out_session, lw_error* error);
 void lw_session_set_intra_op_thread_count(lw_session* session, uint32_t thread_count);
 /* Borrow an external pool for the CTC head projection (worker_count <= 1 or
  * NULL pool detaches).  The pool must outlive the session and is never freed

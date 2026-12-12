@@ -8,6 +8,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(_M_X64) || defined(__x86_64__)
+struct lw_thread_pool;
+static inline int lw_document_conv_geometry(const int32_t in[4], const int32_t out[4],
+                                            int32_t kernel, int32_t stride) {
+    return in[0] == 1 && out[1] >= 16 && out[1] % 4 == 0 && out[2] >= 8 && out[3] >= 8 &&
+           ((kernel == 1 && stride == 1 && in[1] >= 64) || kernel == 3 || kernel == 5);
+}
+void lw_avx2_document_conv_f32(const float* input, const float* weights, const float* bias,
+                              float* output, const int32_t in[4], const int32_t out[4],
+                              uint32_t kh, uint32_t kw, uint32_t stride, uint32_t dilation,
+                              struct lw_thread_pool* pool);
+#endif
+
 void lw_sse2_binary_contiguous_f32(lw_scalar_binary_op operation, const float* left,
                                    const float* right, float* output, uint64_t element_count);
 void lw_sse2_binary_right_scalar_f32(lw_scalar_binary_op operation, const float* left, float right,

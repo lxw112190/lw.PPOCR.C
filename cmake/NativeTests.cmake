@@ -34,6 +34,20 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
     add_test(NAME avx2_ctc_projection_tails COMMAND avx2-ctc-projection-driver)
     set_tests_properties(avx2_ctc_projection_tails PROPERTIES SKIP_RETURN_CODE 77)
 
+    add_executable(document-conv-driver tests/test_document_conv.c)
+    target_link_libraries(document-conv-driver PRIVATE lw_ppocr_c)
+    target_include_directories(document-conv-driver PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/kernels" "${PROJECT_SOURCE_DIR}/src/runtime"
+        "${PROJECT_SOURCE_DIR}/src/simd")
+    target_compile_features(document-conv-driver PRIVATE c_std_11)
+    if(MSVC)
+        target_compile_options(document-conv-driver PRIVATE /W4 /WX /utf-8)
+    else()
+        target_compile_options(document-conv-driver PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_test(NAME document_conv_panels COMMAND document-conv-driver)
+    set_tests_properties(document_conv_panels PROPERTIES SKIP_RETURN_CODE 77)
+
     add_executable(nhwc-depthwise-portable-driver
         tests/test_nhwc_depthwise_portable.c
         src/simd/avx2_nhwc_depthwise.c)

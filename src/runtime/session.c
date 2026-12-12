@@ -12,6 +12,7 @@
 #include "packed_matmul_internal.h"
 #include "parallel_internal.h"
 #include "cpu_features.h"
+#include "cpu_topology.h"
 #include "operator_internal.h"
 #include "simd_kernels.h"
 
@@ -151,6 +152,12 @@ static int prepared_pointwise_node(const lw_session* session, lw_simd_level simd
                                         (uint32_t)output->dimensions[1], packed_weight_count)) {
         return 0;
     }
+#if defined(_M_X64) || defined(__x86_64__)
+    /* The document panel kernel consumes OIHW directly. */
+    if (session->document_kernels && lw_simd_level_is_avx2(simd_level) &&
+        lw_document_conv_geometry(input->dimensions, output->dimensions, 1, 1))
+        return 0;
+#endif
     *weight_tensor_index = weights_index;
     return 1;
 }
@@ -607,6 +614,7 @@ static lw_status lw_session_create_with_plan_flags(const lw_model* model,
     }
     session->intra_op_thread_count = 1u;
     session->model = model;
+    session->document_kernels = (plan_flags & LW_SESSION_PLAN_DOCUMENT) != 0u;
     session->cpu = lw_get_cpu_capabilities();
     session->ctc_greedy_plan_enabled =
         (plan_flags & LW_SESSION_PLAN_CTC_GREEDY) != 0u ? 1u : 0u;
@@ -755,6 +763,19 @@ lw_status lw_session_create_with_prepared_source(
     lw_session** out_session, lw_error* error) {
     return lw_session_create_with_plan_flags(model, inputs, input_count, options, plan_flags,
                                              prepared_source, out_session, error);
+}
+
+lw_status lw_session_create_document(const lw_model* model, const lw_tensor_desc* inputs,
+                                     uint32_t input_count, const lw_session_options* options,
+                                     lw_session** out_session, lw_error* error) {
+    lw_status status = lw_session_create_with_plan_flags(model, inputs, input_count, options,
+        LW_SESSION_PLAN_DOCUMENT, NULL, out_session, error);
+    if (status == LW_STATUS_OK) {
+        lw_cpu_topology topology;
+        lw_cpu_topology_detect(&topology);
+        lw_session_set_intra_op_thread_count(*out_session, lw_parallel_default_det_thread_count(&topology));
+    }
+    return status;
 }
 
 void lw_session_set_intra_op_thread_count(lw_session* session, uint32_t thread_count) {

@@ -566,10 +566,18 @@ lw_status lw_scalar_slice_f32(const float* input, float* output, uint32_t rank,
             return LW_STATUS_INVALID_SHAPE;
         }
     }
-    (void)input_count;
-    for (output_index = 0u; output_index < output_count; ++output_index) {
-        uint64_t remaining = output_index;
-        uint64_t input_offset = 0u;
+    /* Copy contiguous suffixes in one operation, including a partial first
+     * dimension of the suffix. Non-unit steps retain the indexed path. */
+    uint64_t block = 1u, base = 0u;
+    while (rank > 0u && slice_steps[rank - 1u] == 1) {
+        --rank;
+        base += (uint64_t)first[rank] * input_strides[rank];
+        block *= (uint32_t)lengths[rank];
+        if (lengths[rank] != input_dimensions[rank]) break;
+    }
+    for (output_index = 0u; output_index < output_count; output_index += block) {
+        uint64_t remaining = output_index / block;
+        uint64_t input_offset = base;
         for (axis = rank; axis > 0u; --axis) {
             uint32_t current_axis = axis - 1u;
             uint32_t coordinate =
@@ -579,7 +587,9 @@ lw_status lw_scalar_slice_f32(const float* input, float* output, uint32_t rank,
                                        coordinate * (uint32_t)slice_steps[current_axis]) *
                             input_strides[current_axis];
         }
-        output[(size_t)output_index] = input[(size_t)input_offset];
+        if (block == 1u) output[(size_t)output_index] = input[(size_t)input_offset];
+        else memcpy(output + (size_t)output_index, input + (size_t)input_offset,
+                    (size_t)block * sizeof(float));
     }
     return LW_STATUS_OK;
 }

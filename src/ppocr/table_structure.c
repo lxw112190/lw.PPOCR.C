@@ -2,6 +2,7 @@
 #include "error_internal.h"
 #include "det_internal.h"
 #include "executor_internal.h"
+#include "session_internal.h"
 #include "lwm_read.h"
 #include "model_internal.h"
 #include "slanet_decoder.h"
@@ -112,7 +113,7 @@ static lw_status table_create(const char* encoder_path, const uint8_t* decoder,
     desc.dimensions[1] = 3;
     desc.dimensions[2] = (int32_t)height;
     desc.dimensions[3] = (int32_t)width;
-    status = lw_session_create(table->encoder, &desc, 1u, NULL, &table->session, error);
+    status = lw_session_create_document(table->encoder, &desc, 1u, NULL, &table->session, error);
     if (status != LW_STATUS_OK) goto fail;
     lw_tensor_desc_init(&desc);
     if (lw_session_get_output_desc(table->session, 0u, &desc) != LW_STATUS_OK ||

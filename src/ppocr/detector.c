@@ -4,6 +4,7 @@
 /* Public DET handle: preprocessing -> graph execution -> DB postprocessing. */
 
 #include "det_internal.h"
+#include "cpu_topology.h"
 #include "error_internal.h"
 #include "executor_internal.h"
 #include "lwm_read.h"
@@ -406,6 +407,11 @@ static lw_status detector_create(const char* model_path_utf8, const lw_detector_
     detector->intra_op_thread_count = 1u;
     detector->reading_order = LW_READING_ORDER_HORIZONTAL_LTR;
     detector->seal_resize = seal_resize;
+    if (seal_resize) {
+        lw_cpu_topology topology;
+        lw_cpu_topology_detect(&topology);
+        detector->intra_op_thread_count = lw_parallel_default_det_thread_count(&topology);
+    }
 #if defined(LW_EXPERIMENTAL_AVX2_FAST_PATH)
     /* Promoted default: the sharded NHWC backend is on; failures inside
      * compiled setup fall back to the canonical executor. */

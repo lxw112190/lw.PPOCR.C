@@ -16,6 +16,18 @@ includes its own manifest.
 | `UVDoc` | Flatten curved documents to a same-size BGR8 image |
 | `PP-OCRv4_mobile_seal_det` | Detect seal text polygons for rectification and recognition |
 
+## CPU execution
+
+Page orientation, table classification, SLANet_plus, UVDoc, both layout
+models and seal detection use the native detector thread budget. Reuse each
+handle across pages and run one request at a time per handle. Concurrent
+handles have separate worker pools, so account for them when sizing a server.
+
+On x64 CPUs with AVX2, eligible document convolutions and PP-OCRv5 line
+projections process small blocks of pixels. Each participating thread uses
+a 24 KiB input panel. The model files, image dimensions and public API stay
+the same. Other CPUs retain the existing convolution implementations.
+
 ## PP-OCRv5 multilingual recognition
 
 See the [11-model language guide / 多语言模型指南](multilingual.md) for selection

@@ -1,6 +1,7 @@
 #include "lw_infer.h"
 #include "error_internal.h"
 #include "executor_internal.h"
+#include "session_internal.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -45,7 +46,7 @@ static lw_status create_classifier(const char* model_path_utf8, uint32_t classes
         desc.dimensions[1] = 3;
         desc.dimensions[2] = DOC_SIDE;
         desc.dimensions[3] = DOC_SIDE;
-        status = lw_session_create(orientation->model, &desc, 1u, NULL, &orientation->session, error);
+        status = lw_session_create_document(orientation->model, &desc, 1u, NULL, &orientation->session, error);
     }
     if (status == LW_STATUS_OK) {
         lw_tensor_desc_init(&desc);

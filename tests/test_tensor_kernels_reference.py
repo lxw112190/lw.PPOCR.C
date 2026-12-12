@@ -143,6 +143,7 @@ def expected_results() -> dict[str, np.ndarray]:
             np.repeat(resize_multi_input, 2, axis=2), 3, axis=3
         ).ravel(),
         "slice": slice_input[:, 1:3, 0:4:2].ravel(),
+        "slice_rows": slice_input[:, ::2, 1:3].ravel(),
         "resize_nearest_fractional": np.repeat(
             np.asarray([-3, -2, -1, -3, -2, -1, 1, 2, 3], dtype=np.float32)
             .reshape(1, 1, 3, 3),

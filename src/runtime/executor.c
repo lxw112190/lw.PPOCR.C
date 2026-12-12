@@ -510,6 +510,59 @@ static const lw_prepared_constant* prepared_constant_for_node(
     return &session->prepared_constants[node_index];
 }
 
+/* Layout attention uses paired heads, while its projections share a single
+ * weight matrix. Split complete rows so every dot product keeps its order. */
+typedef struct {
+    const float *a, *b;
+    float* dst;
+    uint32_t rows, inner, columns;
+    size_t total_rows, weight_stride;
+    lw_status status[LW_PARALLEL_MAX_WORKERS];
+} document_matmul;
+
+static void document_matmul_rows(void* opaque, uint32_t worker, uint32_t workers) {
+    document_matmul* m = (document_matmul*)opaque;
+    size_t first = m->total_rows * worker / workers;
+    const size_t end = m->total_rows * (worker + 1u) / workers;
+    while (first < end) {
+        size_t batch = first / m->rows;
+        size_t limit = (batch + 1u) * m->rows;
+        if (limit > end) limit = end;
+        m->status[worker] = lw_matmul_shared_f32(
+            m->a + first * m->inner, m->b + batch * m->weight_stride,
+            m->dst + first * m->columns, 1u, (uint32_t)(limit - first), m->inner, m->columns);
+        if (m->status[worker] != LW_STATUS_OK) return;
+        first = limit;
+    }
+}
+
+static lw_status try_document_matmul(lw_session* session, const lw_runtime_tensor* left,
+                                     const lw_runtime_tensor* right, const float* a,
+                                     const float* b, float* dst) {
+    document_matmul m = {0};
+    uint32_t workers = session->intra_op_thread_count;
+    m.a = a;
+    m.b = b;
+    m.dst = dst;
+    m.rows = (uint32_t)left->dimensions[left->rank - 2u];
+    m.inner = (uint32_t)left->dimensions[left->rank - 1u];
+    m.columns = (uint32_t)right->dimensions[right->rank - 1u];
+    m.total_rows = (size_t)(tensor_element_count(left) / m.inner);
+    if (workers == 0u || m.total_rows < workers || m.total_rows > SIZE_MAX / workers ||
+        m.total_rows * m.columns < UINT64_C(1000000) / m.inner)
+        return LW_STATUS_UNSUPPORTED;
+    if (right->rank != 2u) {
+        if (right->rank != left->rank) return LW_STATUS_UNSUPPORTED;
+        for (uint32_t i = 0; i + 2u < left->rank; ++i)
+            if (left->dimensions[i] != right->dimensions[i]) return LW_STATUS_UNSUPPORTED;
+        m.weight_stride = (size_t)m.inner * m.columns;
+    }
+    lw_thread_pool_run(session->thread_pool, workers, document_matmul_rows, &m);
+    for (uint32_t i = 0; i < workers; ++i)
+        if (m.status[i] != LW_STATUS_OK) return m.status[i];
+    return LW_STATUS_OK;
+}
+
 static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_t node_index,
                                uint32_t graph_input_index, const float* graph_input,
                                lw_simd_level simd_level, lw_execution_profile* profile) {
@@ -818,6 +871,26 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         if (input_count != 2u && input_count != 3u) {
             return LW_STATUS_INVALID_SHAPE;
         }
+#if defined(_M_X64) || defined(__x86_64__)
+        /* V5 line heads use 1x3 filters over a single feature row. */
+        const int line_head = kernel[0] == 1 && kernel[1] == 3 && strides[0] == 1 &&
+            input_tensors[0]->dimensions[0] == 1 && input_tensors[0]->dimensions[2] == 1 &&
+            output_tensor->dimensions[1] % 4 == 0 && output_tensor->dimensions[3] >= 16;
+        const int document = session->document_kernels && kernel[1] == kernel[0] &&
+            lw_document_conv_geometry(input_tensors[0]->dimensions, output_tensor->dimensions,
+                                      kernel[0], strides[0]);
+        if ((line_head || document) && lw_simd_level_is_avx2(simd_level) && groups == 1u &&
+            strides[0] == strides[1] && (strides[0] == 1 || strides[0] == 2) &&
+            dilations[0] == dilations[1] && dilations[0] <= 16 &&
+            pads[0] == (kernel[0] / 2) * dilations[0] && pads[1] == (kernel[1] / 2) * dilations[1] &&
+            pads[0] == pads[2] && pads[1] == pads[3]) {
+            lw_avx2_document_conv_f32(inputs[0], inputs[1], input_count == 3u ? inputs[2] : NULL,
+                output, input_tensors[0]->dimensions, output_tensor->dimensions,
+                (uint32_t)kernel[0], (uint32_t)kernel[1], (uint32_t)strides[0],
+                (uint32_t)dilations[0], session->thread_pool);
+            return LW_STATUS_OK;
+        }
+#endif
         if (prepared_constant != NULL &&
             prepared_constant->kind == LW_PREPARED_CONSTANT_NEON_SPATIAL_PACKED4) {
             const float* packed_weights =
@@ -1005,6 +1078,22 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
                 stride *= (uint32_t)input_tensors[0]->dimensions[index];
             }
         }
+        /* DocLayout mask bounds reduce contiguous rows or complete planes. */
+        if (is_integer && op == LW_OP_REDUCE_MAX) {
+            uint64_t span = 1u;
+            for (index = rank; index != 0u && reduced[index - 1u]; --index)
+                span *= (uint32_t)input_tensors[0]->dimensions[index - 1u];
+            if (span * stride == tensor_element_count(input_tensors[0])) {
+                for (i = 0u; i < stride; ++i) {
+                    const int32_t* row = integer_input + i * span;
+                    int32_t best = row[0];
+                    for (uint64_t j = 1; j < span; ++j)
+                        if (row[j] > best) best = row[j];
+                    integer_output[i] = best;
+                }
+                return LW_STATUS_OK;
+            }
+        }
         for (i = 0u; i < stride; ++i) {
             if (is_integer) integer_output[i] = op == LW_OP_REDUCE_MAX ? INT32_MIN : INT32_MAX;
             else output[i] = op == LW_OP_REDUCE_MAX ? -INFINITY : op == LW_OP_REDUCE_MIN ? INFINITY : 0.0f;
@@ -1119,6 +1208,11 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         uint32_t rank = input_tensors[0]->rank;
         if (input_count != 2u || rank < 2u || input_tensors[1]->rank < 2u) {
             return LW_STATUS_UNSUPPORTED;
+        }
+        if (session->document_kernels) {
+            lw_status status = try_document_matmul(session, input_tensors[0], input_tensors[1],
+                                                    inputs[0], inputs[1], output);
+            if (status != LW_STATUS_UNSUPPORTED) return status;
         }
         if (input_tensors[1]->rank != 2u) {
             if (profile != NULL && profile->unpacked_matmul_invocations != UINT64_MAX) {
@@ -1302,6 +1396,12 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
                             op == LW_OP_INT64_MOD ? output_tensor->byte_size / sizeof(int64_t) :
                             tensor_element_count(output_tensor);
         uint32_t k;
+        if (op == LW_OP_GREATER && tensor_element_count(input_tensors[1]) == 1u) {
+            const float threshold = inputs[1][0];
+            for (i = 0u; i < count; ++i)
+                ((uint8_t*)(void*)output)[i] = (uint8_t)(inputs[0][i] > threshold);
+            return LW_STATUS_OK;
+        }
         for (k = 0u; k < input_count; ++k) {
             uint32_t axis = input_tensors[k]->rank;
             uint32_t pad = output_tensor->rank - axis;
@@ -1312,10 +1412,16 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
                 stride *= dim;
             }
         }
-        for (i = 0u; i < count; ++i) {
+        /* Resolve Where broadcasting once per mask row. A final stride
+         * of zero broadcasts a scalar, a stride of one advances a row. */
+        uint32_t outer_rank = output_tensor->rank;
+        uint32_t span = 1u;
+        if (op == LW_OP_WHERE && outer_rank > 0u)
+            span = (uint32_t)output_tensor->dimensions[--outer_rank];
+        for (i = 0u; i < count; i += span) {
             uint64_t offset[3] = {0};
-            uint64_t remaining = i;
-            uint32_t axis = output_tensor->rank;
+            uint64_t remaining = span == 1u ? i : i / span;
+            uint32_t axis = outer_rank;
             while (axis != 0u) {
                 uint32_t dim = (uint32_t)output_tensor->dimensions[--axis];
                 uint64_t coordinate = remaining % dim;
@@ -1336,8 +1442,12 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
                 ((uint8_t*)(void*)output)[i] = (uint8_t)(inputs[0][offset[0]] < inputs[1][offset[1]]);
             else if (op == LW_OP_F32_MOD)
                 output[i] = fmodf(inputs[0][offset[0]], inputs[1][offset[1]]);
-            else
-                output[i] = condition[offset[0]] ? inputs[1][offset[1]] : inputs[2][offset[2]];
+            else {
+                for (uint32_t j = 0; j < span; ++j)
+                    output[i + j] = condition[offset[0] + j * strides[0][outer_rank]]
+                        ? inputs[1][offset[1] + j * strides[1][outer_rank]]
+                        : inputs[2][offset[2] + j * strides[2][outer_rank]];
+            }
         }
         return LW_STATUS_OK;
     }
@@ -1350,6 +1460,14 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         void* destination = output;
         for (axis = 0u; axis < output_tensor->rank; ++axis)
             count *= (uint32_t)output_tensor->dimensions[axis];
+        if (from == LW_DTYPE_U8 && to == 6u) {
+            for (i = 0; i < count; ++i) ((int32_t*)destination)[i] = ((const uint8_t*)source)[i];
+            return LW_STATUS_OK;
+        }
+        if (from == LW_DTYPE_I32 && to == 1u) {
+            for (i = 0; i < count; ++i) output[i] = (float)((const int32_t*)source)[i];
+            return LW_STATUS_OK;
+        }
         for (i = 0u; i < count; ++i) {
             int64_t integer = 0;
             float value;

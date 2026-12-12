@@ -1,6 +1,7 @@
 #include "lw_infer.h"
 #include "error_internal.h"
 #include "executor_internal.h"
+#include "session_internal.h"
 
 #include <limits.h>
 #include <math.h>
@@ -59,7 +60,7 @@ static lw_status prepare(lw_document_unwarper* unwarper, uint32_t width, uint32_
     desc.dimensions[1] = 3;
     desc.dimensions[2] = (int32_t)height;
     desc.dimensions[3] = (int32_t)width;
-    status = lw_session_create(unwarper->model, &desc, 1u, NULL, &session, error);
+    status = lw_session_create_document(unwarper->model, &desc, 1u, NULL, &session, error);
     if (status != LW_STATUS_OK) return status;
     lw_tensor_desc_init(&desc);
     if (lw_session_get_output_desc(session, 0u, &desc) != LW_STATUS_OK ||
