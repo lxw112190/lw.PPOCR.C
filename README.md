@@ -25,7 +25,13 @@ python -m pip install -r requirements-converter.txt
 .\examples\csharp-document-winforms\Start-Demo.ps1 -FetchSamples
 ```
 
-## v1.3.0 documents and multilingual OCR
+## v1.4.0 documents and multilingual OCR
+
+The [portable Windows demo](https://github.com/lxw112190/lw.PPOCR.C/releases/download/v1.4.0/lw.PPOCR.C-1.4.0-winforms-windows-x64-net48.zip)
+now includes PP-DocLayoutV4, region rectification and character filters.
+Native applications can also use the [document HTTP API](docs/http-api.md).
+This version speeds up layout and multilingual recognition on x64 CPUs and
+fixes a shutdown crash after parallel OCR with character filters.
 
 The current source tree includes **18 ONNX extension models** and a **Windows
 x64 WinForms document demo** for trying document processing and multilingual OCR
@@ -94,8 +100,8 @@ from different releases. When upgrading from a preview or 0.x build, replace
 the complete matching set and rebuild native/managed consumers because LWM
 remains an internal Preview format.
 See the [package guide](docs/package.md) and
-[model selection matrix](docs/supported-models.md). See the [v1.3.0 release notes](docs/release-notes-v1.3.0.md) for changes
-and the [release checklist](docs/release-readiness-v1.3.md) for verification.
+[model selection matrix](docs/supported-models.md). See the [v1.4.0 release notes](docs/release-notes-v1.4.0.md) for changes
+and the [release checklist](docs/release-readiness-v1.4.md) for verification.
 The approved stable scope is recorded in
 [`ci/stable-release-scope.json`](ci/stable-release-scope.json); Small, Medium,
 Android, Java/JNI, ARM64, and LoongArch64 remain explicitly Preview.

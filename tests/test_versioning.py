@@ -25,7 +25,7 @@ class VersionConsistencyTest(unittest.TestCase):
 
     def test_product_metadata_uses_the_cmake_version(self) -> None:
         version = self.project_version()
-        self.assertEqual(version, "1.3.0")
+        self.assertEqual(version, "1.4.0")
 
         assembly = (
             ROOT / "examples" / "csharp-winforms" / "Properties" / "AssemblyInfo.cs"
@@ -38,7 +38,7 @@ class VersionConsistencyTest(unittest.TestCase):
             "android/demo-java/build.gradle.kts",
         ):
             gradle = (ROOT / relative).read_text(encoding="utf-8")
-            self.assertIn("versionCode = 6", gradle)
+            self.assertIn("versionCode = 7", gradle)
             self.assertIn(f'versionName = "{version}-preview.1"', gradle)
 
         sbom = json.loads((ROOT / "sbom.cdx.json").read_text(encoding="utf-8"))

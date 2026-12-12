@@ -23,7 +23,11 @@ python -m pip install -r requirements-converter.txt
 .\examples\csharp-document-winforms\Start-Demo.ps1 -FetchSamples
 ```
 
-## v1.3.0 文档处理与多语言 OCR
+## v1.4.0 文档处理与多语言 OCR
+
+[Windows 便携版](https://github.com/lxw112190/lw.PPOCR.C/releases/download/v1.4.0/lw.PPOCR.C-1.4.0-winforms-windows-x64-net48.zip)
+新增 PP-DocLayoutV4、区域矫正和字符过滤。服务端可通过[文档 HTTP API](docs/http-api.md) 接入。
+本版加速了 x64 CPU 上的版面分析和多语言识别，修复了多线程字符过滤后释放引擎时可能发生的崩溃。
 
 当前源码包含 **18 个 ONNX 扩展模型**和一个 **Windows x64 WinForms 文档体验工具**，
 可以离线体验文档处理与多语言 OCR。
@@ -83,8 +87,8 @@ C ABI v1 与 WASM Host ABI v1 的稳定范围继续以 Tiny 为准。Small、Med
 其他主要产物使用同名 `.sha256`。不要混用不同 Release 的二进制、SDK、模型或字典。
 从 `0.1.x` 升级时应整体替换同一版本的配套文件，并重新编译 Native/Managed 调用方，
 因为 LWM 仍是内部 Preview 格式。详见[开发包说明](docs/package.md)和
-[模型选型矩阵](docs/supported-models.md)。本版变更见 [v1.3.0 发布说明](docs/release-notes-v1.3.0.md)，
-发行验证见[发布检查清单](docs/release-readiness-v1.3.md)。
+[模型选型矩阵](docs/supported-models.md)。本版变更见 [v1.4.0 发布说明](docs/release-notes-v1.4.0.md)，
+发行验证见[发布检查清单](docs/release-readiness-v1.4.md)。
 已批准的 1.0 稳定范围记录在
 [`ci/stable-release-scope.json`](ci/stable-release-scope.json)；Small、Medium、
 Android、Java/JNI、ARM64 和 LoongArch64 仍明确标记为 Preview。
