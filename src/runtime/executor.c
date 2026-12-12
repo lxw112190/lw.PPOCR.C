@@ -323,8 +323,8 @@ static lw_status dispatch_parallel_conv(lw_session* session, const float* input,
                                         lw_packed_conv3x3_kernel_fn conv3x3_kernel,
                                         lw_execution_profile* profile) {
     lw_parallel_conv_context context;
-    lw_thread_pool* pool = session->thread_pool;
-    uint32_t worker_cap = session->intra_op_thread_count;
+    uint32_t worker_cap;
+    lw_thread_pool* pool = lw_session_execution_pool(session, &worker_cap);
     uint32_t worker_count;
     uint32_t worker_index;
     memset(&context, 0, sizeof(context));
@@ -349,7 +349,6 @@ static lw_status dispatch_parallel_conv(lw_session* session, const float* input,
         context.slice_channels = LW_PACKED_CONV1X1_OUTPUT_TILE;
     }
     if (lw_simd_level_is_neon(session->cpu.simd)) {
-        pool = lw_session_execution_pool(session, &worker_cap);
         if (packed == LW_PREPARED_CONSTANT_CONV1X1_PACKED4) {
             context.spatial_tiles =
                 lw_neon_packed_conv1x1_spatial_tiles(input_dimensions, output_dimensions);
@@ -540,7 +539,8 @@ static lw_status try_document_matmul(lw_session* session, const lw_runtime_tenso
                                      const lw_runtime_tensor* right, const float* a,
                                      const float* b, float* dst) {
     document_matmul m = {0};
-    uint32_t workers = session->intra_op_thread_count;
+    uint32_t workers;
+    lw_thread_pool* pool = lw_session_execution_pool(session, &workers);
     m.a = a;
     m.b = b;
     m.dst = dst;
@@ -557,10 +557,24 @@ static lw_status try_document_matmul(lw_session* session, const lw_runtime_tenso
             if (left->dimensions[i] != right->dimensions[i]) return LW_STATUS_UNSUPPORTED;
         m.weight_stride = (size_t)m.inner * m.columns;
     }
-    lw_thread_pool_run(session->thread_pool, workers, document_matmul_rows, &m);
+    lw_thread_pool_run(pool, workers, document_matmul_rows, &m);
     for (uint32_t i = 0; i < workers; ++i)
         if (m.status[i] != LW_STATUS_OK) return m.status[i];
     return LW_STATUS_OK;
+}
+
+typedef struct {
+    const float* src;
+    float* dst;
+    uint64_t count;
+    lw_status status[LW_PARALLEL_MAX_WORKERS];
+} sigmoid_task;
+
+static void sigmoid_range(void* opaque, uint32_t worker, uint32_t workers) {
+    sigmoid_task* task = (sigmoid_task*)opaque;
+    uint64_t start = task->count * worker / workers;
+    uint64_t end = task->count * (worker + 1u) / workers;
+    task->status[worker] = lw_scalar_sigmoid_f32(task->src + start, task->dst + start, end - start);
 }
 
 static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_t node_index,
@@ -1079,17 +1093,33 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
             }
         }
         /* DocLayout mask bounds reduce contiguous rows or complete planes. */
-        if (is_integer && op == LW_OP_REDUCE_MAX) {
+        {
             uint64_t span = 1u;
             for (index = rank; index != 0u && reduced[index - 1u]; --index)
                 span *= (uint32_t)input_tensors[0]->dimensions[index - 1u];
             if (span * stride == tensor_element_count(input_tensors[0])) {
                 for (i = 0u; i < stride; ++i) {
-                    const int32_t* row = integer_input + i * span;
-                    int32_t best = row[0];
-                    for (uint64_t j = 1; j < span; ++j)
-                        if (row[j] > best) best = row[j];
-                    integer_output[i] = best;
+                    if (is_integer) {
+                        const int32_t* row = integer_input + i * span;
+                        int32_t best = row[0];
+                        for (uint64_t j = 1; j < span; ++j)
+                            if (op == LW_OP_REDUCE_MAX ? row[j] > best : row[j] < best)
+                                best = row[j];
+                        integer_output[i] = best;
+                    } else {
+                        const float* row = inputs[0] + i * span;
+                        float value = 0.0f;
+                        if (op == LW_OP_REDUCE_SUM) {
+                            for (uint64_t j = 0; j < span; ++j) value += row[j];
+                        } else {
+                            value = op == LW_OP_REDUCE_MAX ? -INFINITY : INFINITY;
+                            for (uint64_t j = 0; j < span; ++j)
+                                if (isnan(row[j]) || (op == LW_OP_REDUCE_MAX ?
+                                                       row[j] > value : row[j] < value))
+                                    value = row[j];
+                        }
+                        output[i] = value;
+                    }
                 }
                 return LW_STATUS_OK;
             }
@@ -1209,7 +1239,9 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         if (input_count != 2u || rank < 2u || input_tensors[1]->rank < 2u) {
             return LW_STATUS_UNSUPPORTED;
         }
-        if (session->document_kernels) {
+        if (session->document_kernels ||
+            (session->external_thread_pool != NULL && input_tensors[1]->rank > 2u &&
+             lw_simd_level_is_avx2(simd_level))) {
             lw_status status = try_document_matmul(session, input_tensors[0], input_tensors[1],
                                                     inputs[0], inputs[1], output);
             if (status != LW_STATUS_UNSUPPORTED) return status;
@@ -1460,6 +1492,18 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         void* destination = output;
         for (axis = 0u; axis < output_tensor->rank; ++axis)
             count *= (uint32_t)output_tensor->dimensions[axis];
+        if (from == LW_DTYPE_F32 && to == 1u) {
+            if (destination != source) memcpy(destination, source, (size_t)count * sizeof(float));
+            return LW_STATUS_OK;
+        }
+        if (from == LW_DTYPE_U8 && to == 1u) {
+            for (i = 0; i < count; ++i) output[i] = (float)((const uint8_t*)source)[i];
+            return LW_STATUS_OK;
+        }
+        if (from == LW_DTYPE_F32 && to == 9u) {
+            for (i = 0; i < count; ++i) ((uint8_t*)destination)[i] = (uint8_t)(inputs[0][i] != 0.0f);
+            return LW_STATUS_OK;
+        }
         if (from == LW_DTYPE_U8 && to == 6u) {
             for (i = 0; i < count; ++i) ((int32_t*)destination)[i] = ((const uint8_t*)source)[i];
             return LW_STATUS_OK;
@@ -1503,6 +1547,16 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         uint64_t i, count = output_tensor->byte_size / item_size;
         uint32_t rank = input_tensors[0]->rank;
         uint32_t pad = output_tensor->rank - rank;
+        /* ONNX Expand of a scalar repeats its exact bit pattern. */
+        if (input_tensors[0]->byte_size == item_size && count != 0u) {
+            uint8_t* bytes = (uint8_t*)(void*)output;
+            memcpy(bytes, inputs[0], item_size);
+            for (i = 1u; i < count; i *= 2u) {
+                uint64_t run = i < count - i ? i : count - i;
+                memcpy(bytes + i * item_size, bytes, (size_t)(run * item_size));
+            }
+            return LW_STATUS_OK;
+        }
         for (i = 0u; i < count; ++i) {
             uint64_t remaining = i, offset = 0u, stride = 1u;
             uint32_t axis = output_tensor->rank;
@@ -1563,10 +1617,19 @@ static lw_status dispatch_node(lw_session* session, const uint8_t* node, uint32_
         lw_scalar_grid_sample_zeros_f32(inputs[0], inputs[1], output,
             input_tensors[0]->dimensions, output_tensor->dimensions, lwm_read_u32(params + 4u));
         return LW_STATUS_OK;
-    case LW_OP_SIGMOID:
-        return input_count == 1u ? lw_scalar_sigmoid_f32(inputs[0], output,
-                                                         tensor_element_count(input_tensors[0]))
-                                 : LW_STATUS_INVALID_SHAPE;
+    case LW_OP_SIGMOID: {
+        if (input_count != 1u) return LW_STATUS_INVALID_SHAPE;
+        uint64_t count = tensor_element_count(input_tensors[0]);
+        if (session->document_kernels && session->intra_op_thread_count > 1u && count >= 65536u) {
+            sigmoid_task task = {inputs[0], output, count, {LW_STATUS_OK}};
+            uint32_t workers = session->intra_op_thread_count;
+            lw_thread_pool_run(session->thread_pool, workers, sigmoid_range, &task);
+            for (uint32_t w = 0; w < workers; ++w)
+                if (task.status[w] != LW_STATUS_OK) return task.status[w];
+            return LW_STATUS_OK;
+        }
+        return lw_scalar_sigmoid_f32(inputs[0], output, count);
+    }
     case LW_OP_SQRT:
         return input_count == 1u ? lw_scalar_sqrt_f32(inputs[0], output,
                                                       tensor_element_count(input_tensors[0]))

@@ -106,6 +106,8 @@ def expected_results() -> dict[str, np.ndarray]:
     squeezed = np.squeeze(reshape_input, axis=(1, 3))
     return {
         "transpose": np.transpose(transpose_input, (0, 2, 1)).ravel(),
+        "transpose_feature_blocks": transpose_input.reshape(2, 2, 3, 2).transpose(0, 2, 1, 3).ravel(),
+        "max_pool_same_ceil": max_pool_same_upper_2x2_reference(resize_multi_input).ravel(),
         "squeeze": squeezed.ravel(),
         "squeeze_all": np.squeeze(reshape_input).ravel(),
         "unsqueeze": np.expand_dims(squeezed, axis=(0, 3)).ravel(),

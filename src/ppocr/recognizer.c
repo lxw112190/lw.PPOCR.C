@@ -1,5 +1,6 @@
 #include "lw_infer.h"
 #include "abi_compat_internal.h"
+#include "cpu_topology.h"
 
 /* Public REC handle: preprocessing -> graph execution -> UTF-8 CTC decoding. */
 
@@ -815,6 +816,26 @@ static void recognizer_report_compiled_memory(const lw_recognizer* recognizer) {
 }
 #endif
 
+/* Pinned PP-OCRv5 exports use the reference attention graph. */
+static int uses_v5_attention(uint64_t checksum) {
+    switch (checksum) {
+    case UINT64_C(0x12b4f644b991ce87): /* English */
+    case UINT64_C(0xcf0f1d442e4ea5c0): /* Arabic */
+    case UINT64_C(0xc2a91a75e866a1db): /* Cyrillic */
+    case UINT64_C(0x412f5b7457a62adf): /* Devanagari */
+    case UINT64_C(0x9af716a1c7f1d683): /* East Slavic */
+    case UINT64_C(0x4aeda301a670ee83): /* Greek */
+    case UINT64_C(0xf75b19008cb3c363): /* Korean */
+    case UINT64_C(0x5f7659f02ef55abb): /* Latin */
+    case UINT64_C(0x20ecfb80eefce7d3): /* Tamil */
+    case UINT64_C(0x20007f42e4dd95ab): /* Telugu */
+    case UINT64_C(0xfcb662fedbf21055): /* Thai */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 lw_status lw_recognizer_create(const char* model_path_utf8, const char* dictionary_path_utf8,
                                const lw_recognizer_options* options, lw_recognizer** out_recognizer,
                                lw_error* error) {
@@ -1070,24 +1091,7 @@ static void recognizer_try_backends(lw_recognizer* recognizer) {
     int32_t root_index;
     lw_x64_rec_program* root_program = NULL;
     uint32_t index;
-    /* These pinned PP-OCRv5 exports share the EnglishV5 attention graph.
-     * Use the reference executor until the compiled attention plan has parity. */
-    switch (recognizer->model->info.content_checksum) {
-    case UINT64_C(0x12b4f644b991ce87): /* English */
-    case UINT64_C(0xcf0f1d442e4ea5c0): /* Arabic */
-    case UINT64_C(0xc2a91a75e866a1db): /* Cyrillic */
-    case UINT64_C(0x412f5b7457a62adf): /* Devanagari */
-    case UINT64_C(0x9af716a1c7f1d683): /* East Slavic */
-    case UINT64_C(0x4aeda301a670ee83): /* Greek */
-    case UINT64_C(0xf75b19008cb3c363): /* Korean */
-    case UINT64_C(0x5f7659f02ef55abb): /* Latin */
-    case UINT64_C(0x20ecfb80eefce7d3): /* Tamil */
-    case UINT64_C(0x20007f42e4dd95ab): /* Telugu */
-    case UINT64_C(0xfcb662fedbf21055): /* Thai */
-        return;
-    default:
-        break;
-    }
+    if (uses_v5_attention(recognizer->model->info.content_checksum)) return;
 #if !defined(__EMSCRIPTEN__)
     if (!lw_simd_level_is_avx2(cpu.simd) || !cpu.has_avx2_fma) return;
 #endif
@@ -1501,6 +1505,13 @@ static lw_status recognizer_recognize_bgr_u8_impl(lw_recognizer* recognizer, con
         lw_set_error(error, LW_STATUS_MEMORY_LIMIT, "source image exceeds max_image_pixels");
         return LW_STATUS_MEMORY_LIMIT;
     }
+    /* Full OCR has already divided the budget among active line workers.
+     * Only a standalone V5 handle needs a default pool on first use. */
+    if (recognizer->intra_workers == 0u && uses_v5_attention(recognizer->model->info.content_checksum)) {
+        lw_cpu_topology topology;
+        lw_cpu_topology_detect(&topology);
+        lw_recognizer_set_intra_op_thread_count(recognizer, lw_parallel_default_det_thread_count(&topology));
+    }
     target_width = lw_recognizer_target_width_for_image(recognizer, source_width, source_height);
 #if defined(LW_EXPERIMENTAL_AVX2_FAST_PATH)
     backend_slot = recognizer_backend_slot(recognizer, target_width);
@@ -1784,7 +1795,8 @@ lw_status lw_recognizer_recognize_with_mask(
             lw_rec_dictionary_retain(execution->dictionary);
             recognizer->request_recognizer = execution;
         }
-        lw_recognizer_set_intra_op_thread_count(execution, recognizer->intra_workers);
+        if (recognizer->intra_workers != 0u)
+            lw_recognizer_set_intra_op_thread_count(execution, recognizer->intra_workers);
     }
     return recognizer_recognize_bgr_u8_impl(execution, source, source_byte_count, source_width,
         source_height, source_stride, text_utf8, text_capacity, result, NULL,

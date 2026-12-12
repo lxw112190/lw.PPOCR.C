@@ -10,6 +10,9 @@
 
 #if defined(_M_X64) || defined(__x86_64__)
 struct lw_thread_pool;
+void lw_avx2_depthwise_strided_f32(const float* input, const float* weights,
+                                  const float* bias, float* output, const int32_t in[4],
+                                  const int32_t out[4], uint32_t kernel, uint32_t sy, uint32_t sx);
 static inline int lw_document_conv_geometry(const int32_t in[4], const int32_t out[4],
                                             int32_t kernel, int32_t stride) {
     return in[0] == 1 && out[1] >= 16 && out[1] % 4 == 0 && out[2] >= 8 && out[3] >= 8 &&

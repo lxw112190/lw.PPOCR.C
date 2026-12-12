@@ -96,6 +96,16 @@ int main(void) {
         return 1;
     }
     print_values("add", binary_output, 24u);
+    {
+        const int32_t grid[] = {4, 5}, stack[] = {3, 4, 5};
+        float data[60], mask[20], result[60];
+        for (int i = 0; i < 60; ++i) data[i] = (float)(i - 20);
+        for (int i = 0; i < 20; ++i) mask[i] = (float)(i + 1);
+        if (lw_scalar_binary_f32(LW_SCALAR_BINARY_MUL, mask, 2u, grid, data, 3u, stack,
+                                 result, 3u, stack) != LW_STATUS_OK) return 1;
+        for (int i = 0; i < 60; ++i)
+            if (result[i] != data[i] * mask[i % 20]) return 1;
+    }
 
     status = lw_scalar_binary_f32(LW_SCALAR_BINARY_MUL, left, 3u, left_dimensions, mul_right, 2u,
                                   right_dimensions, binary_output, 3u, output_dimensions);

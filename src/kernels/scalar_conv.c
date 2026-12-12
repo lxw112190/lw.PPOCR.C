@@ -595,6 +595,21 @@ lw_status lw_scalar_conv2d_f32(const float* input, const float* weights, const f
         }
         return LW_STATUS_OK;
     }
+#if defined(_M_X64) || defined(__x86_64__)
+    /* V5 reduces one axis at a time. Keep the existing channel sharding. */
+    if (groups == (uint32_t)input_dimensions[1] && output_dimensions[1] == input_dimensions[1] &&
+        weight_dimensions[1] == 1 && kernel[0] == kernel[1] &&
+        ((kernel[0] == 5 && strides[0] == 2 && strides[1] == 1) ||
+         (kernel[0] == 3 && strides[0] == 1 && strides[1] == 2)) &&
+        dilations[0] == 1 && dilations[1] == 1 && pads[0] == kernel[0] / 2 &&
+        pads[1] == pads[0] && pads[2] == pads[0] && pads[3] == pads[0] &&
+        lw_simd_level_is_avx2(lw_detect_simd_level())) {
+        lw_avx2_depthwise_strided_f32(input, weights, bias, output, input_dimensions,
+                                      output_dimensions, (uint32_t)kernel[0],
+                                      (uint32_t)strides[0], (uint32_t)strides[1]);
+        return LW_STATUS_OK;
+    }
+#endif
     if (groups == (uint32_t)input_dimensions[1] && output_dimensions[1] == input_dimensions[1] &&
         weight_dimensions[1] == 1 && kernel[0] == 5 && kernel[1] == 5 && strides[0] == 1 &&
         strides[1] == 1 && dilations[0] == 1 && dilations[1] == 1 && pads[0] == 2 && pads[1] == 2 &&

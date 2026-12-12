@@ -105,7 +105,36 @@ void lw_avx2_matmul_shared_f32(
     uint32_t batch;
     uint32_t row;
     for (batch = 0u; batch < batch_count; ++batch) {
-        for (row = 0u; row < rows;) {
+        row = 0u;
+#if defined(_M_X64) || defined(__x86_64__)
+        /* Document projections usually have 256 columns. Keep a 4x16 tile
+         * in registers through the entire dot product, including odd K. */
+        if (columns >= 16u && columns <= 512u && columns % 16u == 0u && inner_dimension >= 32u) {
+            for (; rows - row >= 4u; row += 4u) {
+                size_t base = (size_t)batch * rows + row;
+                for (uint32_t col = 0; col < columns; col += 16u) {
+                    __m256 lo[4], hi[4];
+                    for (size_t r = 0; r < 4; ++r) lo[r] = hi[r] = _mm256_setzero_ps();
+                    for (size_t k = 0; k < inner_dimension; ++k) {
+                        const float* w = weights + k * columns + col;
+                        __m256 left = _mm256_loadu_ps(w);
+                        __m256 right = _mm256_loadu_ps(w + 8);
+                        for (size_t r = 0; r < 4; ++r) {
+                            __m256 v = _mm256_set1_ps(input[(base + r) * inner_dimension + k]);
+                            lo[r] = _mm256_add_ps(lo[r], _mm256_mul_ps(v, left));
+                            hi[r] = _mm256_add_ps(hi[r], _mm256_mul_ps(v, right));
+                        }
+                    }
+                    for (size_t r = 0; r < 4; ++r) {
+                        float* dst = output + (base + r) * columns + col;
+                        _mm256_storeu_ps(dst, lo[r]);
+                        _mm256_storeu_ps(dst + 8, hi[r]);
+                    }
+                }
+            }
+        }
+#endif
+        for (; row < rows;) {
             uint32_t row_end = rows - row < 4u ? rows : row + 4u;
             uint32_t inner;
             uint32_t current_row;

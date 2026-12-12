@@ -269,6 +269,26 @@ lw_status lw_scalar_binary_f32(lw_scalar_binary_op operation, const float* left,
         dispatch_binary_right_scalar_f32(operation, left, right[0], output, output_count);
         return LW_STATUS_OK;
     }
+    /* Layout masks repeat a complete H x W grid over all queries. The
+     * validated broadcast may be flattened only across matching suffixes. */
+    if ((operation == LW_SCALAR_BINARY_MUL || operation == LW_SCALAR_BINARY_ADD) &&
+        (left_count == output_count || right_count == output_count)) {
+        uint64_t block = left_count < right_count ? left_count : right_count;
+        uint64_t suffix = 1u;
+        for (axis = output_rank; axis > 0u && suffix < block; --axis) {
+            uint32_t d = axis - 1u;
+            if (output_dimensions[d] > 1 && (!left_strides[d] || !right_strides[d])) break;
+            suffix *= (uint32_t)output_dimensions[d];
+        }
+        if (suffix == block && block >= 16u) {
+            lw_simd_level level = lw_detect_simd_level();
+            for (uint64_t i = 0; i < output_count; i += block)
+                dispatch_binary_contiguous_for_level_f32(operation,
+                    left + (left_count == block ? 0u : i), right + (right_count == block ? 0u : i),
+                    output + i, block, level);
+            return LW_STATUS_OK;
+        }
+    }
     if (operation != LW_SCALAR_BINARY_PRELU && left_count == output_count &&
         try_dispatch_binary_single_axis_broadcast_f32(operation, left, right, output, right_rank,
                                                       right_dimensions, output_rank,

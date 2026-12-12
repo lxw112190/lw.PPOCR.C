@@ -23,6 +23,10 @@ models and seal detection use the native detector thread budget. Reuse each
 handle across pages and run one request at a time per handle. Concurrent
 handles have separate worker pools, so account for them when sizing a server.
 
+Standalone PP-OCRv5 recognizers allocate their worker pool on first use,
+using the same CPU budget. Full OCR divides that budget among active line
+workers. Reuse recognizers across crops to avoid repeated pool setup.
+
 On x64 CPUs with AVX2, eligible document convolutions and PP-OCRv5 line
 projections process small blocks of pixels. Each participating thread uses
 a 24 KiB input panel. The model files, image dimensions and public API stay

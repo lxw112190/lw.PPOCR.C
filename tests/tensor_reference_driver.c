@@ -129,6 +129,12 @@ int main(void) {
         return 1;
     }
     print_values("transpose", transpose_output, 24u);
+    {
+        const int32_t in[] = {2, 2, 3, 2}, out[] = {2, 3, 2, 2}, perm[] = {0, 2, 1, 3};
+        status = lw_scalar_transpose_f32(tensor_input, transpose_output, 4u, in, 4u, perm, out);
+        if (!expect_status("transpose_feature_blocks", status, LW_STATUS_OK)) return 1;
+        print_values("transpose_feature_blocks", transpose_output, 24u);
+    }
 
     status = lw_scalar_squeeze_f32(tensor_input, reshape_output, 4u, squeeze_input_dimensions, 2u,
                                    squeeze_axes, 2u, squeeze_output_dimensions);
@@ -212,6 +218,12 @@ int main(void) {
         return 1;
     }
     print_values("max_pool_same_upper_2x2", max_pool_same_output, 24u);
+    status = lw_scalar_max_pool2d_f32(
+        tensor_input, max_pool_same_output, max_pool_same_input_dimensions,
+        max_pool_same_output_dimensions, max_pool_same_kernel, max_pool_same_strides,
+        max_pool_same_pads, 1u);
+    if (!expect_status("ceil mode max pool", status, LW_STATUS_OK)) return 1;
+    print_values("max_pool_same_ceil", max_pool_same_output, 24u);
 
     status = lw_scalar_concat_f32(concat_inputs, 2u, concat_ranks, concat_dimensions, concat_output,
                                   3u, concat_output_dimensions, 1);

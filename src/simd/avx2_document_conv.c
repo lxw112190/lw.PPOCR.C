@@ -11,6 +11,50 @@
 #define LW_DOC_AVX2
 #endif
 
+/* Apply each tap in canonical order. For stride two, two adjacent loads
+ * contain eight even columns. The final load must stay in the input row. */
+LW_DOC_AVX2
+void lw_avx2_depthwise_strided_f32(const float* input, const float* weights,
+                                  const float* bias, float* output, const int32_t in[4],
+                                  const int32_t out[4], uint32_t kernel, uint32_t sy, uint32_t sx) {
+    const size_t height = (size_t)in[2], width = (size_t)in[3];
+    const size_t oh = (size_t)out[2], ow = (size_t)out[3], pad = kernel / 2u;
+    for (size_t plane = 0; plane < (size_t)in[0] * in[1]; ++plane) {
+        size_t channel = plane % (size_t)in[1];
+        const float* w = weights + channel * kernel * kernel;
+        const float* src = input + plane * height * width;
+        float* dst = output + plane * oh * ow;
+        float initial = bias ? bias[channel] : 0.0f;
+        for (size_t y = 0; y < oh; ++y) {
+            float* row = dst + y * ow;
+            for (size_t x = 0; x < ow; ++x) row[x] = initial;
+            for (size_t ky = 0; ky < kernel; ++ky) {
+                size_t iy = y * sy + ky - pad;
+                if (iy >= height) continue;
+                const float* line = src + iy * width;
+                for (size_t kx = 0; kx < kernel; ++kx) {
+                    float weight = w[ky * kernel + kx];
+                    __m256 scale = _mm256_set1_ps(weight);
+                    size_t x = kx < pad ? (pad - kx + sx - 1u) / sx : 0u;
+                    size_t ix = x * sx + kx - pad;
+                    for (; x + 8u <= ow && ix + 8u * sx <= width; x += 8u, ix += 8u * sx) {
+                        __m256 v = _mm256_loadu_ps(line + ix);
+                        if (sx == 2u) {
+                            __m256 b = _mm256_loadu_ps(line + ix + 8u);
+                            v = _mm256_shuffle_ps(v, b, _MM_SHUFFLE(2, 0, 2, 0));
+                            v = _mm256_castpd_ps(_mm256_permute4x64_pd(
+                                _mm256_castps_pd(v), _MM_SHUFFLE(3, 1, 2, 0)));
+                        }
+                        _mm256_storeu_ps(row + x, _mm256_add_ps(_mm256_loadu_ps(row + x),
+                                                               _mm256_mul_ps(v, scale)));
+                    }
+                    for (; x < ow && ix < width; ++x, ix += sx) row[x] += line[ix] * weight;
+                }
+            }
+        }
+    }
+}
+
 /* Pack just one spatial panel per worker. Reuse it across all OIHW filters,
  * retaining the canonical input channel, kernel row, kernel column order. */
 enum { PIXELS = 64, DEPTH = 96 };

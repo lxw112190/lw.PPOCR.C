@@ -370,7 +370,7 @@ lw_status lw_scalar_max_pool2d_f32(const float* input, float* output,
         return LW_STATUS_INVALID_SHAPE;
     }
     if (kernel[0] == 2 && kernel[1] == 2 && strides[0] == 1 && strides[1] == 1 &&
-        pads[0] == 0 && pads[1] == 0 && pads[2] == 1 && pads[3] == 1 && ceil_mode == 0u &&
+        pads[0] == 0 && pads[1] == 0 && pads[2] == 1 && pads[3] == 1 &&
         output_dimensions[2] == input_dimensions[2] &&
         output_dimensions[3] == input_dimensions[3]) {
         max_pool2x2_stride1_same_upper_f32(input, output, input_dimensions);

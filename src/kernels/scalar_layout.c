@@ -1,4 +1,6 @@
 #include "scalar_kernels.h"
+#include "cpu_features.h"
+#include "simd_kernels.h"
 
 /* Shape-preserving data movement: transpose, reshape, concat and resize. */
 
@@ -214,6 +216,33 @@ lw_status lw_scalar_transpose_f32(const float* input, float* output, uint32_t ra
             return LW_STATUS_INVALID_SHAPE;
         }
         used[source_axis] = 1;
+    }
+    /* Attention exchanges two adjacent axes. Move the trailing feature
+     * vector as one block, or transpose each scalar matrix in registers. */
+    for (axis = 0u; axis < rank && permutation[axis] == (int32_t)axis; ++axis) {}
+    if (axis + 1u < rank && permutation[axis] == (int32_t)axis + 1 &&
+        permutation[axis + 1u] == (int32_t)axis) {
+        uint32_t end = axis + 2u;
+        while (end < rank && permutation[end] == (int32_t)end) ++end;
+        if (end == rank) {
+            uint32_t rows = (uint32_t)input_dimensions[axis];
+            uint32_t cols = (uint32_t)input_dimensions[axis + 1u];
+            if (element_count > SIZE_MAX / sizeof(float)) return LW_STATUS_OUT_OF_BOUNDS;
+            size_t block = (size_t)input_strides[axis + 1u];
+            size_t matrix = (size_t)rows * cols * block;
+            int avx2 = block == 1u && lw_simd_level_is_avx2(lw_detect_simd_level());
+            for (size_t base = 0; base < element_count; base += matrix) {
+                if (avx2) {
+                    lw_avx2_transpose_2d_f32(input + base, output + base, rows, cols);
+                    continue;
+                }
+                for (size_t r = 0; r < rows; ++r)
+                    for (size_t c = 0; c < cols; ++c)
+                        memcpy(output + base + (c * rows + r) * block,
+                               input + base + (r * cols + c) * block, block * sizeof(float));
+            }
+            return LW_STATUS_OK;
+        }
     }
     for (output_index = 0u; output_index < element_count; ++output_index) {
         uint64_t remaining = output_index;
