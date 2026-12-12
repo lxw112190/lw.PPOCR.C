@@ -82,7 +82,7 @@ jobs:
         run: >-
           ctest --test-dir build-sanitizers
           -C RelWithDebInfo
-          -R "^(lwm_loader|lwm_corruption|abi_layout_contract|avx2_ctc_projection_tails|native_onnx_import|full_ocr_pipeline_reference|full_ocr_golden_corpus)$"
+          -R "^(lwm_loader|lwm_corruption|abi_layout_contract|avx2_ctc_projection_tails|native_onnx_import|recognizer_api_contract|full_ocr_pipeline_reference|full_ocr_golden_corpus)$"
           --output-on-failure
       - name: Configure experimental REC FFN lifetime contracts
         run: >-

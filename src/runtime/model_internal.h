@@ -3,6 +3,7 @@
 
 /* Private in-memory representation of a validated LWM model. */
 
+#include "atomic_internal.h"
 #include "error_internal.h"
 #include "lw_infer.h"
 
@@ -23,7 +24,7 @@
 #define LWM_V0_TENSOR_FLAG_OUTPUT 4u
 
 struct lw_model {
-    uint32_t ref_count;
+    lw_atomic_u32 ref_count;
     uint8_t* bytes;
     size_t byte_count;
     lw_model_info info;

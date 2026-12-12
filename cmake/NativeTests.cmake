@@ -406,6 +406,8 @@ if(BUILD_TESTING AND NOT EMSCRIPTEN)
 
     add_executable(test-recognizer-api tests/test_recognizer.c)
     target_link_libraries(test-recognizer-api PRIVATE lw_ppocr_c)
+    target_include_directories(test-recognizer-api PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/runtime" "${PROJECT_SOURCE_DIR}/src/ppocr")
     target_compile_features(test-recognizer-api PRIVATE c_std_11)
     add_dependencies(test-recognizer-api convert_rec_model)
     if(MSVC)
