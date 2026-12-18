@@ -1,4 +1,5 @@
 #include "simd_kernels.h"
+#include "cpu_features.h"
 
 /* AVX2 thresholding for the DET probability map. */
 
@@ -14,11 +15,21 @@
 #  define LW_COMPILES_AVX2_BITMAP 0
 #endif
 
+static int threshold_bitmap_scalar(const float* prediction, uint8_t* bitmap,
+                                  uint64_t pixel_count, float threshold) {
+    for (uint64_t i = 0; i < pixel_count; ++i) {
+        float v = prediction[(size_t)i];
+        if (!isfinite(v)) return -1;
+        bitmap[(size_t)i] = v > threshold ? 1u : 0u;
+    }
+    return 0;
+}
+
 #if LW_COMPILES_AVX2_BITMAP && (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2,no-fma")))
 #endif
-int lw_avx2_threshold_bitmap_f32(const float* prediction, uint8_t* bitmap,
-                                 uint64_t pixel_count, float threshold) {
+static int threshold_bitmap_avx2(const float* prediction, uint8_t* bitmap,
+                                uint64_t pixel_count, float threshold) {
 #if LW_COMPILES_AVX2_BITMAP
     /* One 64-bit word of output per 8 input floats: each movemask bit expands
      * to a full 0/1 byte through the 256-entry expansion table. */
@@ -147,4 +158,14 @@ int lw_avx2_threshold_bitmap_f32(const float* prediction, uint8_t* bitmap,
     }
     return 0;
 #endif
+}
+
+int lw_avx2_threshold_bitmap_f32(const float* prediction, uint8_t* bitmap,
+                                 uint64_t pixel_count, float threshold) {
+#if LW_COMPILES_AVX2_BITMAP
+    if (lw_simd_level_is_avx2(lw_detect_simd_level())) {
+        return threshold_bitmap_avx2(prediction, bitmap, pixel_count, threshold);
+    }
+#endif
+    return threshold_bitmap_scalar(prediction, bitmap, pixel_count, threshold);
 }
