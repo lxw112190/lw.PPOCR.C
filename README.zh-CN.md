@@ -458,7 +458,7 @@ HTTP Demo 和正式发布包均不链接、加载或携带 OpenCV。
 
 [技术报告 v1.0](https://doi.org/10.5281/zenodo.25819317) 介绍了引擎如何为不同长度的文字行选择识别宽度、动态分配任务，并在多个宽度间共享权重。报告汇总了 x64、ARM64 和 WebAssembly 的历史实验，包含未带来性能收益的方案。
 
-[阅读 PDF](https://zenodo.org/records/25819317/files/lw.PPOCR.C-technical-report.pdf) · [实验汇总 CSV](https://zenodo.org/records/25819317/files/experiments.csv) · [BibTeX](https://zenodo.org/records/25819317/files/citation.bib)
+[阅读 PDF](https://zenodo.org/records/25819317/files/lw.PPOCR.C-technical-report-v1.0.pdf) · [实验汇总 CSV](https://zenodo.org/records/25819317/files/experiments.csv) · [BibTeX](https://zenodo.org/records/25819317/files/citation.bib)
 
 引用引擎设计或实验结果时，请使用以下文献。复现实验时，请同时注明实际使用的软件版本或提交号。
 

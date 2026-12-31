@@ -401,7 +401,7 @@ bundles as versioned ZIP/TAR.GZ assets when the release workflow runs.
 
 [Technical report v1.0](https://doi.org/10.5281/zenodo.25819317) describes how the engine selects recognition widths, schedules text lines, and shares weights across widths. It reviews historical x64, ARM64, and WebAssembly experiments, including changes that did not improve performance. The report is in Chinese with an English abstract.
 
-[Read the PDF](https://zenodo.org/records/25819317/files/lw.PPOCR.C-technical-report.pdf) · [Experiment summaries (CSV)](https://zenodo.org/records/25819317/files/experiments.csv) · [BibTeX](https://zenodo.org/records/25819317/files/citation.bib)
+[Read the PDF](https://zenodo.org/records/25819317/files/lw.PPOCR.C-technical-report-v1.0.pdf) · [Experiment summaries (CSV)](https://zenodo.org/records/25819317/files/experiments.csv) · [BibTeX](https://zenodo.org/records/25819317/files/citation.bib)
 
 Please cite the report when discussing the design or results. For reproducibility, also specify the software release or commit you used.
 
