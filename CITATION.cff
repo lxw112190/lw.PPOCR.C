@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "Please cite the technical report below and specify the software release or commit used in your work."
+type: software
+title: lw.PPOCR.C
+authors:
+  - family-names: Liang
+    given-names: Xianwei
+    orcid: "https://orcid.org/0009-0001-3437-1067"
+repository-code: "https://github.com/lxw112190/lw.PPOCR.C"
+license: MIT
+preferred-citation:
+  type: report
+  title: "lw.PPOCR.C:纯 C 轻量级 OCR 推理引擎的设计与实现"
+  authors:
+    - family-names: Liang
+      given-names: Xianwei
+      orcid: "https://orcid.org/0009-0001-3437-1067"
+  publisher:
+    name: Zenodo
+  year: 2026
+  date-published: "2026-12-31"
+  version: "1.0"
+  doi: "10.5281/zenodo.25819317"
+  url: "https://zenodo.org/records/25819317"
+  license: CC-BY-4.0

@@ -1,5 +1,7 @@
 # lw.PPOCR.C
 
+[![技术报告 DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25819316.svg)](https://doi.org/10.5281/zenodo.25819316)
+
 [English](README.md) | 简体中文
 
 轻量级纯 C OCR 运行时，支持 PP-OCRv6 Tiny、Small、Medium，以及多语言识别与文档处理。
@@ -451,6 +453,16 @@ python -m unittest -v tests.test_analyze_onnx
 
 `opencv-python-headless` 只在完整 OCR 的透视裁剪测试中充当独立参考实现；纯 C 核心、
 HTTP Demo 和正式发布包均不链接、加载或携带 OpenCV。
+
+## 技术报告与引用
+
+[技术报告 v1.0](https://doi.org/10.5281/zenodo.25819317) 介绍了引擎如何为不同长度的文字行选择识别宽度、动态分配任务，并在多个宽度间共享权重。报告汇总了 x64、ARM64 和 WebAssembly 的历史实验，包含未带来性能收益的方案。
+
+[阅读 PDF](https://zenodo.org/records/25819317/files/lw.PPOCR.C-technical-report.pdf) · [实验汇总 CSV](https://zenodo.org/records/25819317/files/experiments.csv) · [BibTeX](https://zenodo.org/records/25819317/files/citation.bib)
+
+引用引擎设计或实验结果时，请使用以下文献。复现实验时，请同时注明实际使用的软件版本或提交号。
+
+> Liang, Xianwei (2026). *lw.PPOCR.C:纯 C 轻量级 OCR 推理引擎的设计与实现* (v1.0). Zenodo. [https://doi.org/10.5281/zenodo.25819317](https://doi.org/10.5281/zenodo.25819317)
 
 ## 进一步阅读
 

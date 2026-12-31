@@ -1,5 +1,7 @@
 # lw.PPOCR.C
 
+[![Technical report DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25819316.svg)](https://doi.org/10.5281/zenodo.25819316)
+
 [简体中文](README.zh-CN.md) | English
 
 A lightweight pure-C OCR runtime for PP-OCRv6 Tiny, Small, and Medium, with
@@ -394,6 +396,16 @@ native loader, or model download. See the bilingual
 The same workflow publishes SHA-256-checked Windows/Linux/macOS Java JNI bundles for
 CI-verified integration testing. Tagged releases repackage those exact tested
 bundles as versioned ZIP/TAR.GZ assets when the release workflow runs.
+
+## Technical report and citation
+
+[Technical report v1.0](https://doi.org/10.5281/zenodo.25819317) describes how the engine selects recognition widths, schedules text lines, and shares weights across widths. It reviews historical x64, ARM64, and WebAssembly experiments, including changes that did not improve performance. The report is in Chinese with an English abstract.
+
+[Read the PDF](https://zenodo.org/records/25819317/files/lw.PPOCR.C-technical-report.pdf) · [Experiment summaries (CSV)](https://zenodo.org/records/25819317/files/experiments.csv) · [BibTeX](https://zenodo.org/records/25819317/files/citation.bib)
+
+Please cite the report when discussing the design or results. For reproducibility, also specify the software release or commit you used.
+
+> Liang, Xianwei (2026). *lw.PPOCR.C:纯 C 轻量级 OCR 推理引擎的设计与实现* (v1.0). Zenodo. [https://doi.org/10.5281/zenodo.25819317](https://doi.org/10.5281/zenodo.25819317)
 
 ## Documentation
 
